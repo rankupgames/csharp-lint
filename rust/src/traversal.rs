@@ -1,0 +1,254 @@
+use std::borrow::Cow;
+use std::collections::HashSet;
+use std::num::NonZeroU16;
+use tree_sitter::{Language, Node, TreeCursor};
+use super::{add, identifier, PendingFinding};
+
+pub struct Kinds {
+    identifier: u16,
+    method: u16,
+    types: [u16; 4],
+    this_keyword: u16,
+    attribute_list: u16,
+    attribute: u16,
+    if_statement: u16,
+    lambda: u16,
+    anonymous: u16,
+    local_function: u16,
+    invocation: u16,
+    member: u16,
+    qualified: u16,
+    alias: u16,
+    generic: u16,
+    argument: u16,
+    integer: u16,
+    real: u16,
+    comment: u16,
+    alternative: NonZeroU16,
+    body: NonZeroU16,
+    name: NonZeroU16,
+    function: NonZeroU16,
+    expression: NonZeroU16,
+    arguments: NonZeroU16,
+}
+
+impl Kinds {
+    pub fn new(language: &Language) -> Self {
+        let kind = |name| language.id_for_node_kind(name, true);
+        let field = |name| language.field_id_for_name(name).expect("C# grammar field");
+        Self {
+            identifier: kind("identifier"), method: kind("method_declaration"),
+            types: [kind("class_declaration"), kind("struct_declaration"), kind("interface_declaration"), kind("record_declaration")],
+            this_keyword: language.id_for_node_kind("this", false),
+            attribute_list: kind("attribute_list"), attribute: kind("attribute"),
+            if_statement: kind("if_statement"), lambda: kind("lambda_expression"),
+            anonymous: kind("anonymous_method_expression"), local_function: kind("local_function_statement"),
+            invocation: kind("invocation_expression"), member: kind("member_access_expression"),
+            qualified: kind("qualified_name"), alias: kind("alias_qualified_name"), generic: kind("generic_name"),
+            argument: kind("argument"), integer: kind("integer_literal"), real: kind("real_literal"), comment: kind("comment"),
+            alternative: field("alternative"), body: field("body"), name: field("name"),
+            function: field("function"), expression: field("expression"), arguments: field("arguments"),
+        }
+    }
+}
+
+struct Method<'tree> {
+    node: Node<'tree>,
+    body: Node<'tree>,
+    name: Node<'tree>,
+    is_test: bool,
+    expected_exception: bool,
+    assertion: bool,
+    calls: Vec<Node<'tree>>,
+}
+
+struct Type<'tree, 'src> {
+    node: Node<'tree>,
+    assertions: HashSet<Cow<'src, str>>,
+    tests: Vec<Method<'tree>>,
+}
+
+enum Scope<'tree> {
+    Method(Method<'tree>),
+    Reset(usize),
+}
+
+pub fn scan(root: Node, src: &[u8], kinds: &Kinds) -> Vec<PendingFinding> {
+    let mut findings = Vec::new();
+    let mut scopes = Vec::new();
+    let mut types = Vec::new();
+    let mut depth = 0;
+    let mut cursor = root.walk();
+    loop {
+        let node = cursor.node();
+        let kind = node.kind_id();
+        if node.is_named() {
+            if kinds.types.contains(&kind) {
+                types.push(Type { node, assertions: HashSet::new(), tests: Vec::new() });
+            } else if kind == kinds.lambda || kind == kinds.anonymous || kind == kinds.local_function {
+                scopes.push(Scope::Reset(depth));
+                depth = 0;
+            } else if kind == kinds.if_statement {
+                if depth + 1 > 2 {
+                    add(&mut findings, node, "RUG0013", format!("if nesting depth {} exceeds 2; return early", depth + 1));
+                }
+                if node.child_by_field_id(kinds.alternative.get()).is_none() { depth += 1; }
+            } else if kind == kinds.method {
+                if let (Some(body), Some(name)) = (node.child_by_field_id(kinds.body.get()), node.child_by_field_id(kinds.name.get())) {
+                    scopes.push(Scope::Method(Method { node, body, name, is_test: false, expected_exception: false, assertion: false, calls: Vec::new() }));
+                }
+            } else if kind == kinds.attribute {
+                if let Some(parent) = node.parent().filter(|parent| parent.kind_id() == kinds.attribute_list) {
+                    if let Some(method_node) = parent.parent() {
+                        if let Some(method) = scopes.iter_mut().rev().find_map(|scope| match scope {
+                            Scope::Method(method) if method.node == method_node => Some(method), _ => None,
+                        }) {
+                            if let Some(name) = node.child_by_field_id(kinds.name.get()).and_then(|name| last_identifier(name, kinds)) {
+                                let name = identifier(name, src);
+                                let name = name.strip_suffix("Attribute").unwrap_or(&name);
+                                method.is_test |= matches!(name, "Fact" | "Theory" | "Test" | "TestCase" | "TestCaseSource" | "TestMethod" | "DataTestMethod");
+                                method.expected_exception |= name == "ExpectedException";
+                            }
+                        }
+                    }
+                }
+            }
+            if kind == kinds.identifier || kind == kinds.invocation {
+                for scope in &mut scopes {
+                    let Scope::Method(method) = scope else { continue };
+                    if node.start_byte() < method.body.start_byte() || node.end_byte() > method.body.end_byte() { continue; }
+                    if kind == kinds.identifier {
+                        if !method.assertion {
+                            let token = identifier(node, src);
+                            method.assertion = token.ends_with("Assert") || token.starts_with("Should") || token.starts_with("Verify") || token.starts_with("Assert") ||
+                                matches!(token.as_ref(), "Received" | "DidNotReceive" | "ReceivedWithAnyArgs" | "DidNotReceiveWithAnyArgs");
+                        }
+                    } else if method.is_test {
+                        if !method.assertion {
+                            if let Some(name) = helper_target(node, kinds) { method.calls.push(name); }
+                        }
+                        if fixed_delay(node, src, kinds) {
+                            add(&mut findings, node, "RUG1003", format!("test '{}' waits on a fixed delay; await a condition", identifier(method.name, src)));
+                        }
+                    }
+                }
+            }
+        }
+        if kind != kinds.comment && first_named_child(&mut cursor) { continue; }
+        loop {
+            let node = cursor.node();
+            let kind = node.kind_id();
+            if node.is_named() {
+                if kind == kinds.if_statement && node.child_by_field_id(kinds.alternative.get()).is_none() {
+                    depth -= 1;
+                } else if kind == kinds.lambda || kind == kinds.anonymous || kind == kinds.local_function {
+                    let Some(Scope::Reset(previous)) = scopes.pop() else { unreachable!("function scope") };
+                    depth = previous;
+                } else if kind == kinds.method {
+                    if matches!(scopes.last(), Some(Scope::Method(method)) if method.node == node) {
+                        let Some(Scope::Method(method)) = scopes.pop() else { unreachable!() };
+                        if let Some(scope) = types.last_mut().filter(|scope| method.node.parent().and_then(|parent| parent.parent()) == Some(scope.node)) {
+                            if method.assertion { scope.assertions.insert(identifier(method.name, src)); }
+                            else if method.is_test && !method.expected_exception { scope.tests.push(method); }
+                        } else if method.is_test && !method.expected_exception && !method.assertion {
+                            add(&mut findings, method.name, "RUG1001", format!("test '{}' has no assertion", identifier(method.name, src)));
+                        }
+                    }
+                } else if kinds.types.contains(&kind) {
+                    let scope = types.pop().expect("type scope");
+                    for method in scope.tests {
+                        if !method.calls.iter().any(|name| scope.assertions.contains(&identifier(*name, src))) {
+                            add(&mut findings, method.name, "RUG1001", format!("test '{}' has no assertion", identifier(method.name, src)));
+                        }
+                    }
+                }
+            }
+            if next_named_sibling(&mut cursor) { break; }
+            if !cursor.goto_parent() { return findings; }
+        }
+    }
+}
+
+fn first_named_child(cursor: &mut TreeCursor) -> bool {
+    if !cursor.goto_first_child() { return false; }
+    loop {
+        if cursor.node().is_named() { return true; }
+        if !cursor.goto_next_sibling() {
+            cursor.goto_parent();
+            return false;
+        }
+    }
+}
+
+fn next_named_sibling(cursor: &mut TreeCursor) -> bool {
+    while cursor.goto_next_sibling() {
+        if cursor.node().is_named() { return true; }
+    }
+    false
+}
+
+fn helper_target<'tree>(node: Node<'tree>, kinds: &Kinds) -> Option<Node<'tree>> {
+    let mut target = node.child_by_field_id(kinds.function.get())?;
+    if target.kind_id() == kinds.member {
+        if target.child_by_field_id(kinds.expression.get())?.kind_id() != kinds.this_keyword { return None; }
+        target = target.child_by_field_id(kinds.name.get())?;
+    }
+    if target.kind_id() == kinds.identifier || target.kind_id() == kinds.generic { last_identifier(target, kinds) }
+    else { None }
+}
+
+fn fixed_delay(node: Node, src: &[u8], kinds: &Kinds) -> bool {
+    let Some((receiver, name)) = member_target(node, src, kinds) else { return false };
+    if receiver == "Thread" && name == "Sleep" { return true; }
+    if receiver != "Task" || name != "Delay" { return false; }
+    let Some(argument) = single_argument(node, kinds) else { return false };
+    if numeric(argument, kinds) { return true; }
+    let Some((receiver, name)) = member_target(argument, src, kinds) else { return false };
+    receiver == "TimeSpan" && name.starts_with("From") && single_argument(argument, kinds).is_some_and(|argument| numeric(argument, kinds))
+}
+
+fn member_target<'a>(node: Node, src: &'a [u8], kinds: &Kinds) -> Option<(Cow<'a, str>, Cow<'a, str>)> {
+    if node.kind_id() != kinds.invocation { return None; }
+    let target = node.child_by_field_id(kinds.function.get())?;
+    if target.kind_id() != kinds.member { return None; }
+    let name = target.child_by_field_id(kinds.name.get())?;
+    if name.kind_id() != kinds.identifier { return None; }
+    let receiver = target.child_by_field_id(kinds.expression.get())?;
+    let receiver = if receiver.kind_id() == kinds.identifier { receiver }
+        else if receiver.kind_id() == kinds.qualified || receiver.kind_id() == kinds.member { receiver.child_by_field_id(kinds.name.get())? }
+        else { return None };
+    if receiver.kind_id() != kinds.identifier { return None; }
+    Some((identifier(receiver, src), identifier(name, src)))
+}
+
+fn single_argument<'tree>(node: Node<'tree>, kinds: &Kinds) -> Option<Node<'tree>> {
+    let arguments = node.child_by_field_id(kinds.arguments.get())?;
+    let mut result = None;
+    let mut count = 0;
+    for i in 0..arguments.named_child_count() {
+        let child = arguments.named_child(i as u32)?;
+        if child.kind_id() != kinds.argument { continue; }
+        count += 1;
+        let name = child.child_by_field_id(kinds.name.get());
+        for j in 0..child.named_child_count() {
+            let expression = child.named_child(j as u32)?;
+            if Some(expression) != name && expression.kind_id() != kinds.comment { result = Some(expression); }
+        }
+    }
+    if count == 1 { result } else { None }
+}
+
+fn numeric(node: Node, kinds: &Kinds) -> bool {
+    node.kind_id() == kinds.integer || node.kind_id() == kinds.real
+}
+
+fn last_identifier<'tree>(mut node: Node<'tree>, kinds: &Kinds) -> Option<Node<'tree>> {
+    loop {
+        let kind = node.kind_id();
+        if kind == kinds.identifier { return Some(node); }
+        if kind == kinds.qualified || kind == kinds.alias { node = node.child_by_field_id(kinds.name.get())?; }
+        else if kind == kinds.generic {
+            node = (0..node.named_child_count()).filter_map(|i| node.named_child(i as u32)).find(|child| child.kind_id() == kinds.identifier)?;
+        } else { return None; }
+    }
+}

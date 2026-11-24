@@ -1,0 +1,80 @@
+fixtures/cases/Assertions.cs(4,10): warning RUG1001: test 'FactMissing' has no assertion
+fixtures/cases/Assertions.cs(6,10): warning RUG1001: test 'TheoryMissing' has no assertion
+fixtures/cases/Assertions.cs(8,10): warning RUG1001: test 'TestMissing' has no assertion
+fixtures/cases/Assertions.cs(10,10): warning RUG1001: test 'TestCaseMissing' has no assertion
+fixtures/cases/Assertions.cs(12,10): warning RUG1001: test 'SourceMissing' has no assertion
+fixtures/cases/Assertions.cs(14,10): warning RUG1001: test 'MethodMissing' has no assertion
+fixtures/cases/Assertions.cs(16,10): warning RUG1001: test 'DataMissing' has no assertion
+fixtures/cases/Assertions.cs(18,10): warning RUG1001: test 'QualifiedMissing' has no assertion
+fixtures/cases/Assertions.cs(20,10): warning RUG1001: test 'SuffixMissing' has no assertion
+fixtures/cases/Assertions.cs(22,10): warning RUG1001: test 'AliasMissing' has no assertion
+fixtures/cases/Assertions.cs(24,10): warning RUG1001: test 'EscapedMissing' has no assertion
+fixtures/cases/Assertions.cs(26,10): warning RUG1001: test 'GenericMissing' has no assertion
+fixtures/cases/Assertions.cs(52,10): warning RUG1001: test 'TextOnly' has no assertion
+fixtures/cases/Assertions.cs(54,10): warning RUG1001: test 'WrongCase' has no assertion
+fixtures/cases/Assertions.cs(56,10): warning RUG1001: test 'WrongSuffix' has no assertion
+fixtures/cases/Assertions.cs(78,10): warning RUG1001: test 'ReceivedPrefix' has no assertion
+fixtures/cases/Assertions.cs(80,10): warning RUG1001: test 'AbsentPrefix' has no assertion
+fixtures/cases/Assertions.cs(82,10): warning RUG1001: test 'AnyReceivedPrefix' has no assertion
+fixtures/cases/Assertions.cs(84,10): warning RUG1001: test 'AnyAbsentPrefix' has no assertion
+fixtures/cases/Assertions.cs(102,10): warning RUG1001: test 'EmptyHelper' has no assertion
+fixtures/cases/Assertions.cs(104,10): warning RUG1001: test 'TwoLevels' has no assertion
+fixtures/cases/Assertions.cs(106,10): warning RUG1001: test 'OtherTypeHelper' has no assertion
+fixtures/cases/Assertions.cs(108,10): warning RUG1001: test 'OtherTypeName' has no assertion
+fixtures/cases/Assertions.cs(110,10): warning RUG1001: test 'NestedTypeName' has no assertion
+fixtures/cases/Assertions.cs(112,10): warning RUG1001: test 'HelperReference' has no assertion
+fixtures/cases/Assertions.cs(114,10): warning RUG1001: test 'ConfigurableHelper' has no assertion
+fixtures/cases/Assertions.cs(131,14): warning RUG1001: test 'OuterTypeName' has no assertion
+fixtures/cases/Assertions.cs(144,10): warning RUG1001: test 'SeparateDeclaration' has no assertion
+fixtures/cases/Assertions.cs(154,10): warning RUG1001: test 'BaseHelper' has no assertion
+fixtures/cases/Assertions.cs(156,10): warning RUG1001: test 'ExplicitBaseHelper' has no assertion
+fixtures/cases/Bom.cs(4,10): warning RUG1001: test 'Missing' has no assertion
+fixtures/cases/Bom.cs(4,23): warning RUG1003: test 'Missing' waits on a fixed delay; await a condition
+fixtures/cases/Crlf.cs(4,10): warning RUG1001: test 'Missing' has no assertion
+fixtures/cases/Crlf.cs(4,22): warning RUG1003: test 'Missing' waits on a fixed delay; await a condition
+fixtures/cases/Crlf.cs(5,37): warning RUG0013: if nesting depth 3 exceeds 2; return early
+fixtures/cases/Delays.cs(7,9): warning RUG1003: test 'Fixed' waits on a fixed delay; await a condition
+fixtures/cases/Delays.cs(8,9): warning RUG1003: test 'Fixed' waits on a fixed delay; await a condition
+fixtures/cases/Delays.cs(9,9): warning RUG1003: test 'Fixed' waits on a fixed delay; await a condition
+fixtures/cases/Delays.cs(10,9): warning RUG1003: test 'Fixed' waits on a fixed delay; await a condition
+fixtures/cases/Delays.cs(11,9): warning RUG1003: test 'Fixed' waits on a fixed delay; await a condition
+fixtures/cases/Delays.cs(12,9): warning RUG1003: test 'Fixed' waits on a fixed delay; await a condition
+fixtures/cases/Delays.cs(13,9): warning RUG1003: test 'Fixed' waits on a fixed delay; await a condition
+fixtures/cases/Delays.cs(14,9): warning RUG1003: test 'Fixed' waits on a fixed delay; await a condition
+fixtures/cases/Delays.cs(15,9): warning RUG1003: test 'Fixed' waits on a fixed delay; await a condition
+fixtures/cases/Delays.cs(16,9): warning RUG1003: test 'Fixed' waits on a fixed delay; await a condition
+fixtures/cases/Delays.cs(17,9): warning RUG1003: test 'Fixed' waits on a fixed delay; await a condition
+fixtures/cases/Delays.cs(18,9): warning RUG1003: test 'Fixed' waits on a fixed delay; await a condition
+fixtures/cases/Delays.cs(19,9): warning RUG1003: test 'Fixed' waits on a fixed delay; await a condition
+fixtures/cases/Delays.cs(34,9): warning RUG1003: test 'Fixed' waits on a fixed delay; await a condition
+fixtures/cases/Delays.cs(44,29): warning RUG1003: test 'Fixed' waits on a fixed delay; await a condition
+fixtures/cases/Delays.cs(45,24): warning RUG1003: test 'Fixed' waits on a fixed delay; await a condition
+fixtures/cases/Delays.cs(48,10): warning RUG1001: test 'Arrow' has no assertion
+fixtures/cases/Delays.cs(48,21): warning RUG1003: test 'Arrow' waits on a fixed delay; await a condition
+fixtures/cases/Delays.cs(50,23): warning RUG1003: test 'Expected' waits on a fixed delay; await a condition
+fixtures/cases/LineBreaks.cs(4,17): warning RUG1001: test 'Separator' has no assertion
+fixtures/cases/LineBreaks.cs(5,17): warning RUG1001: test 'Return' has no assertion
+fixtures/cases/Nesting.cs(5,23): warning RUG0013: if nesting depth 3 exceeds 2; return early
+fixtures/cases/Nesting.cs(6,23): warning RUG0013: if nesting depth 3 exceeds 2; return early
+fixtures/cases/Nesting.cs(6,30): warning RUG0013: if nesting depth 4 exceeds 2; return early
+fixtures/cases/Nesting.cs(9,32): warning RUG0013: if nesting depth 3 exceeds 2; return early
+fixtures/cases/Nesting.cs(16,31): warning RUG0013: if nesting depth 3 exceeds 2; return early
+fixtures/cases/Nesting.cs(21,31): warning RUG0013: if nesting depth 3 exceeds 2; return early
+fixtures/cases/Nesting.cs(26,31): warning RUG0013: if nesting depth 3 exceeds 2; return early
+fixtures/cases/Nesting.cs(30,44): warning RUG0013: if nesting depth 3 exceeds 2; return early
+fixtures/cases/Parity.cs(5,17): warning RUG1001: test 'Defined' has no assertion
+fixtures/cases/Parity.cs(7,17): warning RUG1001: test 'Verbatim' has no assertion
+fixtures/cases/Parity.cs(12,9): warning RUG1003: test 'Verbatim' waits on a fixed delay; await a condition
+fixtures/cases/Parity.cs(14,17): warning RUG1001: test 'Raw' has no assertion
+fixtures/cases/Parity.cs(19,9): warning RUG1003: test 'Raw' waits on a fixed delay; await a condition
+fixtures/cases/Parity.cs(24,17): warning RUG1001: test 'Recovered' has no assertion
+fixtures/cases/Parity.cs(39,17): warning RUG1001: test 'NewSyntax' has no assertion
+fixtures/cases/Parity.cs(42,9): warning RUG1003: test 'NewSyntax' waits on a fixed delay; await a condition
+fixtures/cases/Preprocessor.cs(7,10): warning RUG1001: test 'Active' has no assertion
+fixtures/cases/Preprocessor.cs(14,9): warning RUG1003: test 'Active' waits on a fixed delay; await a condition
+fixtures/cases/Preprocessor.cs(22,35): warning RUG1003: test 'ElifActive' waits on a fixed delay; await a condition
+fixtures/cases/Preprocessor.cs(39,10): warning RUG1001: test 'NestedActive' has no assertion
+fixtures/cases/Preprocessor.cs(39,41): warning RUG0013: if nesting depth 3 exceeds 2; return early
+fixtures/cases/Unicode.cs(5,10): warning RUG1001: test 'Missing' has no assertion
+fixtures/cases/Unicode.cs(5,39): warning RUG1003: test 'Missing' waits on a fixed delay; await a condition
+fixtures/cases/Unicode.cs(6,55): warning RUG0013: if nesting depth 3 exceeds 2; return early

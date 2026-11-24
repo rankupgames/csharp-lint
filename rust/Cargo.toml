@@ -1,0 +1,14 @@
+[package]
+name = "rug-scan"
+version = "0.2.0"
+edition = "2021"
+
+[dependencies]
+tree-sitter = "=0.27.0"
+# Bump rule: newest commit at least 7 days old.
+tree-sitter-c-sharp = { git = "https://github.com/tree-sitter/tree-sitter-c-sharp", rev = "8c0abe0b84a3681d3e6852ce2e2a1eecb4f731c5" }
+rayon = "=1.12.0"
+
+[profile.release]
+lto = true
+codegen-units = 1
