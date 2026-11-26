@@ -1,4 +1,5 @@
 rust/target/
 csharp/bin/
 csharp/obj/
+dist/
 .DS_Store

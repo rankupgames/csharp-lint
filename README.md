@@ -3,6 +3,46 @@
 Status: product and technical brief  
 Name: `rug-csharp-lint`
 
+## Standalone release candidate
+
+Extract the `rug-scan-1.0.0-rc.1` archive for Linux x64 (glibc) or Windows x64 from the corresponding Jenkins lane. Verify the accompanying SHA-256 file. Add the extracted directory to `PATH` and keep its `roslyn/` directory alongside the executable. The archive includes the .NET 10 runtime.
+
+```sh
+rug-scan
+rug-scan --deny-warnings src tests
+rug-scan --cache .rugscan.cache .
+```
+
+Run from the repository root. With no paths, `rug-scan` scans the current directory. It skips `.git`, `bin`, `obj`, and symbolic links during directory scans. The Rust scanner sends files with parse errors to the bundled Roslyn scanner. Both scanners inspect C# syntax and report relative paths with one-based line and column numbers.
+
+| Rule | Warning |
+|---|---|
+| RUG0013 | An `if` nests more than two levels deep. |
+| RUG1001 | A test has no recognized assertion. |
+| RUG1003 | A test waits on a fixed delay. |
+
+Findings go to stdout. The scan summary goes to stderr. Exit code 0 means the scan completed. With `--deny-warnings`, findings return 1. A scan failure returns 2.
+
+To add assertion calls, create `.rugscan.json` in the current directory or pass `--config FILE`.
+
+```json
+{
+  "assertions": ["Browser.Equal", "EnsureSuccessStatusCode"]
+}
+```
+
+Names match case exactly. A bare name matches the called method with any receiver. A dotted name matches the complete written receiver and method name, such as `Browser.Equal`. Generic method calls match by name. The rule recognizes direct calls and existing same-type assertion helpers.
+
+For a test that passes by completing without throwing, put the comment directly above the test declaration, before its first attribute. Include a reason.
+
+```csharp
+// rug-ignore RUG1001: Loading an empty configuration must succeed.
+[Fact]
+public void LoadsEmptyConfiguration() => LoadEmptyConfiguration();
+```
+
+Build and verify with `python scripts/release.py` on Windows or `python3 scripts/release.py --bench` on Linux. Use Python 3.12 or later, Rust from `rust-toolchain.toml`, and the native C toolchain. Linux benchmarks also use Git, Bash, and GNU time. The build uses the SDK in `global.json` or downloads and checks that exact SDK in temporary storage. The `linux-x64` and `win-x64` Jenkins lanes call these commands and archive the verified packages under `dist/`.
+
 ## Summary
 
 rug-csharp-lint is a high-precision static analysis system for C# code. It detects code that compiles but hides weak evidence, escapes the type system, or makes future changes harder to verify.
