@@ -161,9 +161,11 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
 name = "rug-scan"
-version = "0.2.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "rayon",
+ "serde",
+ "serde_json",
  "tree-sitter",
  "tree-sitter-c-sharp",
 ]
@@ -175,6 +177,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba"
 dependencies = [
  "serde_core",
+ "serde_derive",
 ]
 
 [[package]]

@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::num::NonZeroU16;
 use tree_sitter::{Language, Node, TreeCursor};
-use super::{add, identifier, PendingFinding};
+use super::{add, identifier, newline_len, Config, PendingFinding};
 
 pub struct Kinds {
     identifier: u16,
@@ -73,7 +73,7 @@ enum Scope<'tree> {
     Reset(usize),
 }
 
-pub fn scan(root: Node, src: &[u8], kinds: &Kinds) -> Vec<PendingFinding> {
+pub fn scan(root: Node, src: &[u8], kinds: &Kinds, config: &Config) -> Vec<PendingFinding> {
     let mut findings = Vec::new();
     let mut scopes = Vec::new();
     let mut types = Vec::new();
@@ -123,11 +123,14 @@ pub fn scan(root: Node, src: &[u8], kinds: &Kinds) -> Vec<PendingFinding> {
                             method.assertion = token.ends_with("Assert") || token.starts_with("Should") || token.starts_with("Verify") || token.starts_with("Assert") ||
                                 matches!(token.as_ref(), "Received" | "DidNotReceive" | "ReceivedWithAnyArgs" | "DidNotReceiveWithAnyArgs");
                         }
-                    } else if method.is_test {
+                    } else {
                         if !method.assertion {
-                            if let Some(name) = helper_target(node, kinds) { method.calls.push(name); }
+                            method.assertion = configured_assertion(node, src, kinds, config);
+                            if method.is_test && !method.assertion {
+                                if let Some(name) = helper_target(node, kinds) { method.calls.push(name); }
+                            }
                         }
-                        if fixed_delay(node, src, kinds) {
+                        if method.is_test && fixed_delay(node, src, kinds) {
                             add(&mut findings, node, "RUG1003", format!("test '{}' waits on a fixed delay; await a condition", identifier(method.name, src)));
                         }
                     }
@@ -147,10 +150,12 @@ pub fn scan(root: Node, src: &[u8], kinds: &Kinds) -> Vec<PendingFinding> {
                 } else if kind == kinds.method {
                     if matches!(scopes.last(), Some(Scope::Method(method)) if method.node == node) {
                         let Some(Scope::Method(method)) = scopes.pop() else { unreachable!() };
+                        let report = method.is_test && !method.expected_exception && !method.assertion
+                            && !suppressed(node, src, kinds);
                         if let Some(scope) = types.last_mut().filter(|scope| method.node.parent().and_then(|parent| parent.parent()) == Some(scope.node)) {
                             if method.assertion { scope.assertions.insert(identifier(method.name, src)); }
-                            else if method.is_test && !method.expected_exception { scope.tests.push(method); }
-                        } else if method.is_test && !method.expected_exception && !method.assertion {
+                            else if report { scope.tests.push(method); }
+                        } else if report {
                             add(&mut findings, method.name, "RUG1001", format!("test '{}' has no assertion", identifier(method.name, src)));
                         }
                     }
@@ -167,6 +172,57 @@ pub fn scan(root: Node, src: &[u8], kinds: &Kinds) -> Vec<PendingFinding> {
             if !cursor.goto_parent() { return findings; }
         }
     }
+}
+
+fn suppressed(node: Node, src: &[u8], kinds: &Kinds) -> bool {
+    let Some(comment) = node.prev_named_sibling().filter(|node| node.kind_id() == kinds.comment) else { return false };
+    let prefix = b"// rug-ignore RUG1001:";
+    let text = &src[comment.byte_range()];
+    if !text.starts_with(prefix) { return false; }
+    let mut start = comment.start_byte();
+    let mut end = comment.end_byte();
+    // Tree-sitter line comments can include the carriage return in CRLF.
+    if text.ends_with(b"\r") { end -= 1; }
+    let gap = &src[end..node.start_byte()];
+    let reason_start = comment.start_byte() + prefix.len();
+    if (reason_start..end).any(|offset| newline_len(src, offset) != 0)
+        || String::from_utf8_lossy(&src[reason_start..end]).trim().is_empty() {
+        return false;
+    }
+    while start > 0 && matches!(src[start - 1], b' ' | b'\t') { start -= 1; }
+    let standalone = start == 0 || (start.saturating_sub(3)..start)
+        .any(|offset| newline_len(src, offset) == start - offset);
+    let newline = if gap.is_empty() { 0 } else { newline_len(gap, 0) };
+    standalone && newline != 0 && gap[newline..].iter().all(|byte| matches!(byte, b' ' | b'\t'))
+}
+
+fn configured_assertion(node: Node, src: &[u8], kinds: &Kinds, config: &Config) -> bool {
+    if config.assertions.is_empty() { return false; }
+    let Some(target) = node.child_by_field_id(kinds.function.get()) else { return false };
+    let name = if target.kind_id() == kinds.member {
+        target.child_by_field_id(kinds.name.get()).and_then(|name| last_identifier(name, kinds))
+    } else {
+        last_identifier(target, kinds)
+    };
+    let Some(name) = name else { return false };
+    if config.assertions.contains(identifier(name, src).as_ref()) { return true; }
+    target.kind_id() == kinds.member && qualified_call(target, src, kinds)
+        .is_some_and(|name| config.assertions.contains(&name))
+}
+
+fn qualified_call(node: Node, src: &[u8], kinds: &Kinds) -> Option<String> {
+    let mut parts = Vec::new();
+    let mut receiver = node;
+    while receiver.kind_id() == kinds.member {
+        let name = receiver.child_by_field_id(kinds.name.get())?;
+        if !parts.is_empty() && name.kind_id() != kinds.identifier { return None; }
+        parts.push(identifier(last_identifier(name, kinds)?, src));
+        receiver = receiver.child_by_field_id(kinds.expression.get())?;
+    }
+    if receiver.kind_id() != kinds.identifier && receiver.kind_id() != kinds.this_keyword { return None; }
+    parts.push(identifier(receiver, src));
+    parts.reverse();
+    Some(parts.join("."))
 }
 
 fn first_named_child(cursor: &mut TreeCursor) -> bool {

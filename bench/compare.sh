@@ -2,7 +2,7 @@
 set -euo pipefail
 
 if [[ $# -lt 3 ]]; then
-    echo "usage: $0 <csharp-binary-cmd> <rust-binary> [--runs N] [--roslyn binary] <path>..." >&2
+    echo "usage: $0 <csharp-binary-cmd> <rust-binary> [--runs N] [--roslyn binary] [--config FILE] <path>..." >&2
     exit 2
 fi
 csharp_cmd=$1
@@ -10,11 +10,13 @@ rust_binary=$2
 shift 2
 runs=5
 roslyn_binary=
+config=()
 while [[ ${1:-} == --* ]]; do
     if [[ $# -lt 2 ]]; then echo "missing value for $1" >&2; exit 2; fi
     case $1 in
         --runs) runs=$2 ;;
         --roslyn) roslyn_binary=$(realpath -- "$2") ;;
+        --config) config=(--config "$(realpath -- "$2")") ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;
     esac
     shift 2
@@ -40,7 +42,7 @@ scan_csharp() {
 (cd "$repo_dir" && scan_csharp fixtures/cases) > "$tmp/csharp-fixtures"
 diff -u "$repo_dir/fixtures/expected.txt" "$tmp/csharp-fixtures"
 echo "C#: fixtures match expected.txt"
-(cd "$repo_dir" && "$rust_binary" fixtures/cases) > "$tmp/rust-fixtures"
+(cd "$repo_dir" && "$rust_binary" --pure fixtures/cases) > "$tmp/rust-fixtures"
 diff -u "$repo_dir/fixtures/expected.txt" "$tmp/rust-fixtures"
 echo "Rust: fixtures match expected.txt"
 if [[ -n $roslyn_binary ]]; then
@@ -51,22 +53,29 @@ fi
 
 for ((i = 1; i <= runs; i++)); do
     /usr/bin/time -f '%U %e %M' -o "$tmp/csharp-time-$i" \
-        bash -c "exec $csharp_cmd \"\$@\"" -- "$@" > "$tmp/csharp-corpus" 2> "$tmp/csharp-summary"
+        bash -c "exec $csharp_cmd \"\$@\"" -- "${config[@]}" "$@" > "$tmp/csharp-corpus" 2> "$tmp/csharp-summary"
     /usr/bin/time -f '%U %e %M' -o "$tmp/rust-time-$i" \
-        "$rust_binary" "$@" > "$tmp/rust-corpus" 2> "$tmp/rust-summary"
+        "$rust_binary" --pure "${config[@]}" "$@" > "$tmp/rust-corpus" 2> "$tmp/rust-summary"
     if [[ -n $roslyn_binary ]]; then
         /usr/bin/time -f '%U %e %M' -o "$tmp/hybrid-time-$i" \
-            "$rust_binary" --roslyn "$roslyn_binary" "$@" > "$tmp/hybrid-corpus" 2> "$tmp/hybrid-summary"
+            "$rust_binary" --roslyn "$roslyn_binary" "${config[@]}" "$@" > "$tmp/hybrid-corpus" 2> "$tmp/hybrid-summary"
         rm -f -- "$tmp/hybrid-cache"
         /usr/bin/time -f '%U %e %M' -o "$tmp/hybrid-cold-time-$i" \
-            "$rust_binary" --roslyn "$roslyn_binary" --cache "$tmp/hybrid-cache" "$@" > "$tmp/hybrid-cold-corpus" 2> "$tmp/hybrid-cold-summary"
+            "$rust_binary" --roslyn "$roslyn_binary" --cache "$tmp/hybrid-cache" "${config[@]}" "$@" > "$tmp/hybrid-cold-corpus" 2> "$tmp/hybrid-cold-summary"
         /usr/bin/time -f '%U %e %M' -o "$tmp/hybrid-warm-time-$i" \
-            "$rust_binary" --roslyn "$roslyn_binary" --cache "$tmp/hybrid-cache" "$@" > "$tmp/hybrid-warm-corpus" 2> "$tmp/hybrid-warm-summary"
+            "$rust_binary" --roslyn "$roslyn_binary" --cache "$tmp/hybrid-cache" "${config[@]}" "$@" > "$tmp/hybrid-warm-corpus" 2> "$tmp/hybrid-warm-summary"
         cmp "$tmp/hybrid-corpus" "$tmp/hybrid-cold-corpus"
         cmp "$tmp/hybrid-corpus" "$tmp/hybrid-warm-corpus"
+        if ! cmp "$tmp/csharp-corpus" "$tmp/hybrid-corpus"; then
+            echo "Hybrid corpus findings differ from Roslyn on run $i" >&2
+            exit 1
+        fi
     fi
 done
 cat "$tmp/csharp-summary" "$tmp/rust-summary"
+for rule in RUG0013 RUG1001 RUG1003; do
+    printf '%s\t%s\n' "$rule" "$(awk -v rule="$rule" 'index($0, "): warning " rule ": ") {count++} END {print count+0}' "$tmp/csharp-corpus")"
+done
 if cmp -s "$tmp/csharp-corpus" "$tmp/rust-corpus"; then
     echo "Corpus outputs are byte-identical"
 else
@@ -78,10 +87,7 @@ echo "Only in C#: $(comm -23 "$tmp/csharp-sorted" "$tmp/rust-sorted" | wc -l | t
 echo "Only in Rust: $(comm -13 "$tmp/csharp-sorted" "$tmp/rust-sorted" | wc -l | tr -d ' ')"
 if [[ -n $roslyn_binary ]]; then
     cat "$tmp/hybrid-summary" "$tmp/hybrid-cold-summary" "$tmp/hybrid-warm-summary"
-    LC_ALL=C sort "$tmp/hybrid-corpus" > "$tmp/hybrid-sorted"
-    echo "Hybrid only in C#: $(comm -23 "$tmp/csharp-sorted" "$tmp/hybrid-sorted" | wc -l | tr -d ' ')"
-    echo "Hybrid only in Rust: $(comm -13 "$tmp/csharp-sorted" "$tmp/hybrid-sorted" | wc -l | tr -d ' ')"
-    echo "Hybrid cold, warm and no-cache outputs are byte-identical"
+    echo "Roslyn and hybrid cold, warm and no-cache outputs are byte-identical"
 fi
 
 median() {

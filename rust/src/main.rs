@@ -1,9 +1,11 @@
 mod cache;
+mod config;
 mod traversal;
 
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fs;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -12,6 +14,7 @@ use std::time::Instant;
 
 use rayon::prelude::*;
 use tree_sitter::{Node, Parser};
+use config::Config;
 
 #[derive(Clone)]
 struct Finding {
@@ -28,6 +31,7 @@ struct PendingFinding {
 }
 
 const BUILD_ID: &str = concat!(env!("CARGO_PKG_VERSION"), ":8c0abe0b84a3681d3e6852ce2e2a1eecb4f731c5");
+const HELP: &str = "Usage: rug-scan [--config FILE] [--deny-warnings] [--cache FILE] [--roslyn FILE | --pure] [PATH ...]";
 
 fn main() {
     let start = Instant::now();
@@ -35,9 +39,28 @@ fn main() {
         let mut inputs = Vec::new();
         let mut cache_path = None;
         let mut roslyn = None;
+        let mut config_path = None;
+        let mut deny_warnings = false;
+        let mut pure = false;
         let mut args = std::env::args_os().skip(1);
         while let Some(arg) = args.next() {
-            if arg == "--cache" {
+            if arg == "--help" || arg == "-h" {
+                println!("{HELP}");
+                return Ok(false);
+            } else if arg == "--version" || arg == "-V" {
+                println!("rug-scan {}", env!("CARGO_PKG_VERSION"));
+                return Ok(false);
+            } else if arg == "--" {
+                inputs.extend(args.map(PathBuf::from));
+                break;
+            } else if arg == "--deny-warnings" {
+                deny_warnings = true;
+            } else if arg == "--pure" {
+                pure = true;
+            } else if arg == "--config" {
+                if config_path.is_some() { return Err(io::Error::new(io::ErrorKind::InvalidInput, "duplicate --config")); }
+                config_path = Some(PathBuf::from(args.next().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "--config requires a file"))?));
+            } else if arg == "--cache" {
                 if cache_path.is_some() { return Err(io::Error::new(io::ErrorKind::InvalidInput, "duplicate --cache")); }
                 cache_path = Some(PathBuf::from(args.next().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "--cache requires a file"))?));
             } else if arg == "--roslyn" {
@@ -47,16 +70,51 @@ fn main() {
                 return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("unknown option: {}", arg.to_string_lossy())));
             } else { inputs.push(PathBuf::from(arg)); }
         }
-        if inputs.is_empty() { return Err(io::Error::new(io::ErrorKind::InvalidInput, "supply one or more existing files or directories")); }
-        run(&inputs, cache_path.as_deref(), roslyn.as_deref(), start)
+        if inputs.is_empty() { inputs.push(PathBuf::from(".")); }
+        if pure && roslyn.is_some() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "--pure and --roslyn cannot be combined"));
+        }
+        if !pure && roslyn.is_none() {
+            roslyn = bundled_roslyn()?;
+        }
+        let config = Config::load(config_path.as_deref())?;
+        run(&inputs, cache_path.as_deref(), roslyn.as_deref(), &config, start)
+            .map(|count| deny_warnings && count != 0)
     })();
-    if let Err(error) = result {
-        eprintln!("error: {error}");
-        std::process::exit(2);
+    match result {
+        Ok(true) => std::process::exit(1),
+        Ok(false) => {}
+        Err(error) => {
+            eprintln!("error: {error}");
+            std::process::exit(2);
+        }
     }
 }
 
-fn run(inputs: &[PathBuf], cache_path: Option<&Path>, roslyn: Option<&Path>, start: Instant) -> io::Result<()> {
+fn bundled_roslyn() -> io::Result<Option<PathBuf>> {
+    let mut directory = std::env::current_exe()?;
+    directory.pop();
+    directory.push("roslyn");
+    match fs::metadata(&directory) {
+        Ok(_) => Ok(Some(directory.join(format!("RugScan{}", std::env::consts::EXE_SUFFIX)))),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn fallback_identity(binary: &Path) -> io::Result<String> {
+    let apphost = cache::metadata_id(&fs::metadata(binary)?)?;
+    let assembly = binary.with_extension("dll");
+    let mut hash = DefaultHasher::new();
+    match fs::read(&assembly) {
+        Ok(bytes) => bytes.hash(&mut hash),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    Ok(format!("{}:{apphost}:{:016x}", binary.display(), hash.finish()))
+}
+
+fn run(inputs: &[PathBuf], cache_path: Option<&Path>, roslyn: Option<&Path>, config: &Config, start: Instant) -> io::Result<usize> {
     let cwd = std::env::current_dir()?;
     let roslyn = roslyn.map(fs::canonicalize).transpose()?;
     let roslyn = roslyn.as_deref();
@@ -65,12 +123,13 @@ fn run(inputs: &[PathBuf], cache_path: Option<&Path>, roslyn: Option<&Path>, sta
     let kinds = traversal::Kinds::new(&language);
     let skipped = AtomicUsize::new(0);
     let cached = AtomicUsize::new(0);
-    let build_id = match roslyn {
-        Some(binary) => {
-            let metadata = fs::metadata(&binary)?;
-            format!("{BUILD_ID}:hybrid:{}:{}", binary.display(), cache::metadata_id(&metadata)?)
-        }
-        None => format!("{BUILD_ID}:pure"),
+    let config_json = serde_json::to_string(config)?;
+    let mut config_hash = DefaultHasher::new();
+    config_json.hash(&mut config_hash);
+    let config_id = config_hash.finish();
+    let build_id = match (cache_path, roslyn) {
+        (Some(_), Some(binary)) => format!("{BUILD_ID}:hybrid:{}:{config_id:016x}", fallback_identity(binary)?),
+        _ => format!("{BUILD_ID}:pure:{config_id:016x}"),
     };
     let mut cache = cache_path.map(|path| cache::Cache::load(path, &build_id)).transpose()?;
     let scans: io::Result<Vec<_>> = files
@@ -82,13 +141,13 @@ fn run(inputs: &[PathBuf], cache_path: Option<&Path>, roslyn: Option<&Path>, sta
                 parser
             },
             |parser, path| {
-                let Some(cache) = cache.as_ref() else { return scan(parser, path, &kinds, &skipped, roslyn.is_some()).map(|findings| (findings, None)); };
+                let Some(cache) = cache.as_ref() else { return scan(parser, path, &kinds, &skipped, roslyn.is_some(), config).map(|findings| (findings, None)); };
                 let before = fs::metadata(path)?;
                 if let Some(findings) = cache.lookup(path, &before)? {
                     cached.fetch_add(1, Ordering::Relaxed);
                     return Ok((Some(findings.to_vec()), None));
                 }
-                let findings = scan(parser, path, &kinds, &skipped, roslyn.is_some())?;
+                let findings = scan(parser, path, &kinds, &skipped, roslyn.is_some(), config)?;
                 let after = fs::metadata(path)?;
                 if !cache::same_metadata(&before, &after)? { return Err(io::Error::other(format!("file changed during scan: {}", path.display()))); }
                 Ok((findings, Some(after)))
@@ -100,12 +159,17 @@ fn run(inputs: &[PathBuf], cache_path: Option<&Path>, roslyn: Option<&Path>, sta
     if !error_files.is_empty() {
         let binary = roslyn.expect("hybrid error files");
         let mut paths = Vec::new();
+        if !config.assertions.is_empty() {
+            paths.extend_from_slice(config_json.as_bytes());
+            paths.push(0);
+        }
         for path in &error_files {
             let text = path.to_str().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "RugScan path is not UTF-8"))?;
             paths.extend_from_slice(text.as_bytes());
             paths.push(0);
         }
-        let mut child = Command::new(binary).arg("-").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()
+        let stdin_mode = if config.assertions.is_empty() { "-" } else { "--configured-stdin" };
+        let mut child = Command::new(binary).arg(stdin_mode).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()
             .map_err(|error| io::Error::other(format!("RugScan {} failed: {error}", binary.display())))?;
         let written = child.stdin.take().expect("piped stdin").write_all(&paths);
         if let Err(error) = written {
@@ -162,7 +226,7 @@ fn run(inputs: &[PathBuf], cache_path: Option<&Path>, roslyn: Option<&Path>, sta
     output.flush()?;
     if roslyn.is_some() { eprintln!("{} parse errors sent to Roslyn", error_files.len()); }
     eprintln!("{} files, {count} findings, {} skipped, {} cached, {} ms", files.len(), skipped.load(Ordering::Relaxed), cached.load(Ordering::Relaxed), start.elapsed().as_millis());
-    Ok(())
+    Ok(count)
 }
 
 fn absolute_path(path: &Path, cwd: &Path) -> PathBuf {
@@ -216,7 +280,7 @@ fn collect_files(inputs: &[PathBuf], cwd: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(files)
 }
 
-fn scan(parser: &mut Parser, path: &Path, kinds: &traversal::Kinds, skipped: &AtomicUsize, hybrid: bool) -> io::Result<Option<Vec<Finding>>> {
+fn scan(parser: &mut Parser, path: &Path, kinds: &traversal::Kinds, skipped: &AtomicUsize, hybrid: bool, config: &Config) -> io::Result<Option<Vec<Finding>>> {
     let bytes = fs::read(path)?;
     if !may_have_findings(&bytes) {
         skipped.fetch_add(1, Ordering::Relaxed);
@@ -226,7 +290,7 @@ fn scan(parser: &mut Parser, path: &Path, kinds: &traversal::Kinds, skipped: &At
     let parsed = preprocess(src);
     let tree = parser.parse(parsed.as_ref(), None).ok_or_else(|| io::Error::other("parse failed"))?;
     if hybrid && tree.root_node().has_error() { return Ok(None); }
-    let pending = traversal::scan(tree.root_node(), src, kinds);
+    let pending = traversal::scan(tree.root_node(), src, kinds, config);
     let mut findings = Vec::with_capacity(pending.len());
     if !pending.is_empty() {
         let starts = line_starts(src);

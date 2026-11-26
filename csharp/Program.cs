@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.Json;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -31,23 +32,51 @@ internal static class Program
     public static int Main(string[] args)
     {
         Console.OutputEncoding = new UTF8Encoding(false);
-        if (args.Length == 1 && args[0] == "-")
+        try
         {
-            try
+            return Run(args);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException
+            or DecoderFallbackException or JsonException or ArgumentException or AggregateException)
+        {
+            Console.Error.WriteLine($"error: {error.GetBaseException().Message}");
+            return 2;
+        }
+    }
+
+    private static int Run(string[] args)
+    {
+        AssertionConfig config;
+        if (args.Length == 1 && args[0] is "-" or "--configured-stdin")
+        {
+            using var input = new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false, true), false);
+            var paths = input.ReadToEnd();
+            if (paths.Length == 0 || paths[^1] != '\0')
+                throw new InvalidDataException("stdin paths must end with NUL");
+            if (args[0] == "--configured-stdin")
             {
-                using var input = new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false, true), false);
-                var paths = input.ReadToEnd();
-                if (paths.Length == 0 || paths[^1] != '\0')
-                    throw new InvalidDataException("stdin paths must end with NUL");
-                args = paths[..^1].Split('\0');
-                if (args.Any(path => path.Length == 0))
-                    throw new InvalidDataException("stdin contains an empty path");
+                var separator = paths.IndexOf('\0');
+                config = AssertionConfig.Parse(paths[..separator]);
+                paths = paths[(separator + 1)..];
             }
-            catch (Exception error) when (error is IOException or InvalidDataException or DecoderFallbackException)
+            else
             {
-                Console.Error.WriteLine($"error: cannot read stdin paths: {error.Message}");
-                return 2;
+                config = new AssertionConfig();
             }
+            if (paths.Length == 0)
+                throw new InvalidDataException("stdin must contain at least one path");
+            args = paths[..^1].Split('\0');
+            if (args.Any(path => path.Length == 0))
+                throw new InvalidDataException("stdin contains an empty path");
+        }
+        else if (args.Length >= 2 && args[0] == "--config")
+        {
+            config = AssertionConfig.Load(args[1]);
+            args = args[2..];
+        }
+        else
+        {
+            config = AssertionConfig.Load(null);
         }
         if (args.Length == 0 || args.Any(path => !File.Exists(path) && !Directory.Exists(path)))
         {
@@ -70,13 +99,13 @@ internal static class Program
                 return;
             }
             var path = Path.GetRelativePath(root, file).Replace(Path.DirectorySeparatorChar, '/');
-            foreach (var finding in Scan(path, source))
+            foreach (var finding in Scan(path, source, config))
                 findings.Add(finding);
         });
         var sorted = findings.OrderBy(f => f.Path, Comparer<string>.Create(ByteOrder))
             .ThenBy(f => f.Line).ThenBy(f => f.Col).ThenBy(f => f.Rule, StringComparer.Ordinal);
         foreach (var f in sorted)
-            Console.WriteLine($"{f.Path}({f.Line},{f.Col}): warning {f.Rule}: {f.Message}");
+            Console.Write($"{f.Path}({f.Line},{f.Col}): warning {f.Rule}: {f.Message}\n");
         Console.Error.WriteLine($"{files.Length} files, {findings.Count} findings, {skipped} skipped, {timer.ElapsedMilliseconds} ms");
         return 0;
     }
@@ -138,7 +167,7 @@ internal static class Program
     private static bool WordChar(char value) =>
         value is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9' or '_';
 
-    private static List<Finding> Scan(string path, string source)
+    private static List<Finding> Scan(string path, string source, AssertionConfig config)
     {
         var tree = CSharpSyntaxTree.ParseText(source);
         var root = tree.GetRoot();
@@ -191,6 +220,7 @@ internal static class Program
                 }
                 else if (part.AsNode() is InvocationExpressionSyntax invocation)
                 {
+                    hasAssertion |= !hasAssertion && config.Matches(invocation);
                     if (!hasAssertion && !expectedException)
                     {
                         var called = invocation.Expression switch
@@ -207,7 +237,7 @@ internal static class Program
                 }
             }
             testAssertions.Add(method, hasAssertion);
-            if (!hasAssertion && !expectedException)
+            if (!hasAssertion && !expectedException && !Suppressed(method))
                 pendingTests.Add((method, name, calls ?? new List<string>()));
         }
         foreach (var tests in pendingTests.GroupBy(test => test.Method.Parent as TypeDeclarationSyntax))
@@ -219,7 +249,7 @@ internal static class Program
                 helpers = type.Members.OfType<MethodDeclarationSyntax>()
                     .Where(candidate => calledNames.Contains(Identifier(candidate.Identifier)))
                     .Where(candidate => testAssertions.TryGetValue(candidate, out var asserted) ? asserted :
-                        ((SyntaxNode?)candidate.Body ?? candidate.ExpressionBody) is { } helperBody && HasAssertion(helperBody))
+                        ((SyntaxNode?)candidate.Body ?? candidate.ExpressionBody) is { } helperBody && HasAssertion(helperBody, config))
                     .Select(candidate => Identifier(candidate.Identifier)).ToHashSet(StringComparer.Ordinal);
             }
             foreach (var (method, name, calls) in tests)
@@ -232,8 +262,30 @@ internal static class Program
         return findings;
     }
 
-    private static bool HasAssertion(SyntaxNode body) => body.DescendantTokens()
-        .Any(token => token.IsKind(SyntaxKind.IdentifierToken) && IsAssertion(Identifier(token)));
+    private static bool HasAssertion(SyntaxNode body, AssertionConfig config) => body.DescendantNodesAndTokens()
+        .Any(part => part.IsToken
+            ? part.AsToken().IsKind(SyntaxKind.IdentifierToken) && IsAssertion(Identifier(part.AsToken()))
+            : part.AsNode() is InvocationExpressionSyntax invocation && config.Matches(invocation));
+
+    private static bool Suppressed(MethodDeclarationSyntax method)
+    {
+        const string prefix = "// rug-ignore RUG1001:";
+        var comment = method.GetLeadingTrivia().LastOrDefault(trivia => !trivia.IsKind(SyntaxKind.WhitespaceTrivia)
+            && !trivia.IsKind(SyntaxKind.EndOfLineTrivia));
+        if (!comment.IsKind(SyntaxKind.SingleLineCommentTrivia))
+            return false;
+        var text = comment.ToString();
+        if (!text.StartsWith(prefix, StringComparison.Ordinal) || text.AsSpan(prefix.Length).Trim().IsEmpty)
+            return false;
+        var source = method.SyntaxTree.GetText();
+        var line = source.Lines.GetLineFromPosition(comment.SpanStart);
+        var nextLine = source.Lines.GetLineFromPosition(method.SpanStart);
+        return nextLine.LineNumber == line.LineNumber + 1 &&
+            source.ToString(Microsoft.CodeAnalysis.Text.TextSpan.FromBounds(line.Start, comment.SpanStart))
+                .All(character => character is ' ' or '\t') &&
+            source.ToString(Microsoft.CodeAnalysis.Text.TextSpan.FromBounds(nextLine.Start, method.SpanStart))
+                .All(character => character is ' ' or '\t');
+    }
 
     private static string Identifier(SyntaxToken token) => token.Text.TrimStart('@');
 
