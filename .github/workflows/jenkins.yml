@@ -1,0 +1,33 @@
+name: Submit C# Lint release verification
+
+on: workflow_dispatch
+
+permissions: {}
+
+env:
+  JENKINS_CI: |
+    {
+      "schemaVersion": 1,
+      "project": "csharp-lint",
+      "lanes": {
+        "linux-x64": {
+          "status": "jenkins/csharp-lint/linux-x64",
+          "runner": {"os": "linux", "profile": "small-web"},
+          "execution": "jenkins-only",
+          "pullRequests": "none",
+          "timeoutMinutes": 45,
+          "command": "export PATH=\"$HOME/.cargo/bin:$PATH\"; python3 scripts/release.py --bench",
+          "cleanup": "",
+          "artifacts": "dist/*-linux-x64.tar.gz,dist/*-linux-x64.tar.gz.sha256"
+        }
+      }
+    }
+
+jobs:
+  linux-x64:
+    uses: ./.github/workflows/jenkins-submit.yml
+    with:
+      source-sha: ${{ github.sha }}
+      branch: ${{ github.ref_name }}
+      check-type: linux-x64
+    secrets: inherit

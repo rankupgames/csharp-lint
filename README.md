@@ -5,7 +5,7 @@ Name: `rug-csharp-lint`
 
 ## Standalone release candidate
 
-Extract the `rug-scan-1.0.0-rc.1` archive for Linux x64 (glibc) or Windows x64 from the corresponding Jenkins lane. Verify the accompanying SHA-256 file. Add the extracted directory to `PATH` and keep its `roslyn/` directory alongside the executable. The archive includes the .NET 10 runtime.
+Extract the `rug-scan-1.0.0-rc.1` archive for Linux x64 (glibc) or Windows x64. Verify the accompanying SHA-256 file. Add the extracted directory to `PATH` and keep its `roslyn/` directory alongside the executable. The archive includes the .NET 10 runtime.
 
 ```sh
 rug-scan
@@ -41,7 +41,7 @@ For a test that passes by completing without throwing, put the comment directly 
 public void LoadsEmptyConfiguration() => LoadEmptyConfiguration();
 ```
 
-Build and verify with `python scripts/release.py` on Windows or `python3 scripts/release.py --bench` on Linux. Use Python 3.12 or later, Rust from `rust-toolchain.toml`, and the native C toolchain. Linux benchmarks also use Git, Bash, and GNU time. The build uses the SDK in `global.json` or downloads and checks that exact SDK in temporary storage. The `linux-x64` and `win-x64` Jenkins lanes call these commands and archive the verified packages under `dist/`.
+Build and verify with `python scripts/release.py` on Windows or `python3 scripts/release.py --bench` on Linux. Use Python 3.12 or later, Rust from `rust-toolchain.toml`, and the native C toolchain. Linux benchmarks also use Git, Bash, and GNU time. The build uses the SDK in `global.json` or downloads and checks that exact SDK in temporary storage. The Homelab Jenkins `linux-x64` lane archives the verified Linux package from `dist/`. Build and verify the Windows package on native DEV-3 Windows.
 
 ## Summary
 
