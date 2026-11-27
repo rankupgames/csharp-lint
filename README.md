@@ -41,7 +41,7 @@ For a test that passes by completing without throwing, put the comment directly 
 public void LoadsEmptyConfiguration() => LoadEmptyConfiguration();
 ```
 
-Build and verify with `python scripts/release.py` on Windows or `python3 scripts/release.py --bench` on Linux. Use Python 3.12 or later, Rust from `rust-toolchain.toml`, and the native C toolchain. Linux benchmarks also use Git, Bash, and GNU time. The build uses the SDK in `global.json` or downloads and checks that exact SDK in temporary storage. The Homelab Jenkins `linux-x64` lane archives the verified Linux package from `dist/`. Build and verify the Windows package on native DEV-3 Windows.
+Build and verify with `python scripts/release.py` on Windows or `python3 scripts/release.py --bench` on Linux. Use Python 3.12 or later, Rust from `rust-toolchain.toml`, and the native C toolchain. Linux benchmarks also use Git, Bash, and GNU time. The build uses the SDK in `global.json` or downloads and checks that exact SDK in temporary storage. The existing Homelab Jenkins `linux-x64` lane runs the Linux checks, cross-builds the Windows package with `--build-windows`, and archives both packages and checksums from `dist/`. Windows CI is build-only and uses the Linux worker.
 
 ## Summary
 

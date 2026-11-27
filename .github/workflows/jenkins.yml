@@ -16,9 +16,9 @@ env:
           "execution": "jenkins-only",
           "pullRequests": "none",
           "timeoutMinutes": 45,
-          "command": "export PATH=\"$HOME/.cargo/bin:$PATH\"; python3 scripts/release.py --bench",
+          "command": "export PATH=\"$HOME/.cargo/bin:$PATH\"; python3 scripts/release.py --bench --build-windows",
           "cleanup": "",
-          "artifacts": "dist/*-linux-x64.tar.gz,dist/*-linux-x64.tar.gz.sha256"
+          "artifacts": "dist/*-x64.tar.gz,dist/*-x64.tar.gz.sha256"
         }
       }
     }

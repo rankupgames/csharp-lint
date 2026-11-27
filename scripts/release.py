@@ -1,4 +1,4 @@
-"""Build, install, and verify a native rug-scan release candidate."""
+"""Build and verify a rug-scan release candidate."""
 
 import argparse
 import hashlib
@@ -24,6 +24,9 @@ SDK_SHA512 = {
     "linux-x64": "577d0eb17fec33d029104c5c63a1ab0accc3e28776274abef2218dbac5af18d2109b5406d26b31d76f5c245215e3ba0926a94c20246c672c41847c9e1eb1dc50",
     "win-x64": "330ddd2665b43cd2e428216a0d8ea1ac7bb19b5434fdc530e62010dc3b52823a620bf95489d628e1ed6f5122401793ee4887cca4a019122361a1231497f632ee",
 }
+WINDOWS_TARGET = "x86_64-pc-windows-gnullvm"
+MINGW_TAG = "20261117"
+MINGW_SHA256 = "e7a15a49a2ea95e9f3d8a9d0cfabe5052a4b10fb4777cc54de5a8c27b64bb701"
 CORPORA = {
     "dotnet/roslyn": "98b902d22362d3fe1eb01b492328d605f1ceeb05",
     "bitwarden/server": "8730608ccf14daaabb1e4117f374adaeabefc712",
@@ -172,13 +175,9 @@ def dotnet_sdk(workspace):
 
     extension = "zip" if WINDOWS else "tar.gz"
     archive = workspace / f"dotnet-sdk-{version}-{RID}.{extension}"
-    url = f"https://dotnetcli.blob.core.windows.net/dotnet/Sdk/{version}/{archive.name}"
+    url = f"https://builds.dotnet.microsoft.com/dotnet/Sdk/{version}/{archive.name}"
     print(f"Fetch pinned .NET SDK {version} ({RID})", flush=True)
-    with urlopen(url, timeout=60) as source, archive.open("wb") as target:
-        shutil.copyfileobj(source, target)
-    with archive.open("rb") as source:
-        check(hashlib.file_digest(source, "sha512").hexdigest() == SDK_SHA512[RID],
-              "Pinned .NET SDK checksum mismatch")
+    download(url, archive, "sha512", SDK_SHA512[RID])
     sdk = workspace / "dotnet"
     sdk.mkdir()
     if WINDOWS:
@@ -190,22 +189,75 @@ def dotnet_sdk(workspace):
     return sdk / f"dotnet{SUFFIX}"
 
 
+def download(url, path, algorithm, digest):
+    with urlopen(url, timeout=60) as source, path.open("wb") as target:
+        shutil.copyfileobj(source, target)
+    with path.open("rb") as source:
+        check(hashlib.file_digest(source, algorithm).hexdigest() == digest,
+              f"Checksum mismatch for {path.name}")
+
+
+def windows_cross_environment(workspace):
+    command("rustup", "target", "add", WINDOWS_TARGET)
+    distribution = f"llvm-mingw-{MINGW_TAG}-ucrt-ubuntu-22.04-x86_64"
+    archive = workspace / f"{distribution}.tar.xz"
+    print(f"Fetch pinned LLVM-MinGW {MINGW_TAG}", flush=True)
+    download(f"https://github.com/mstorsjo/llvm-mingw/releases/download/{MINGW_TAG}/{archive.name}",
+             archive, "sha256", MINGW_SHA256)
+    with tarfile.open(archive, "r:xz") as bundle:
+        bundle.extractall(workspace, filter="data")
+    tools = workspace / distribution / "bin"
+    clang = str(tools / "x86_64-w64-mingw32-clang")
+    return {
+        **os.environ,
+        "CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_LINKER": clang,
+        "CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_RUSTFLAGS": "-C target-feature=+crt-static",
+        "CC_x86_64_pc_windows_gnullvm": clang,
+        "AR_x86_64_pc_windows_gnullvm": str(tools / "llvm-ar"),
+    }
+
+
+def build_archive(dotnet, workspace, rid, target, *, version=None, environment=None):
+    cargo_target = ROOT / "rust/target"
+    command("cargo", "build", "--release", "--locked", "--manifest-path", "rust/Cargo.toml",
+            "--target", target, "--target-dir", cargo_target, env=environment)
+    suffix = ".exe" if rid == "win-x64" else ""
+    built = cargo_target / target / "release" / f"rug-scan{suffix}"
+    if version is None:
+        version = scan(built, "--version", cwd=ROOT).stdout.decode().strip().split()[-1]
+    name = f"rug-scan-{version}-{rid}"
+    layout = workspace / name
+    layout.mkdir()
+    shutil.copy2(built, layout)
+    project = "csharp/RugScan.csproj"
+    # The Linux SDK cannot compile Windows ReadyToRun images.
+    ready_to_run = "false" if target == WINDOWS_TARGET else "true"
+    publish = ("-p:RuntimeFrameworkVersion=10.0.15", f"-p:PublishReadyToRun={ready_to_run}")
+    command(dotnet, "restore", project, "--locked-mode", "-p:SelfContained=true", *publish)
+    command(dotnet, "publish", project, "-c", "Release", "-r", rid, "--self-contained", "true",
+            "--no-restore", *publish, "-o", layout / "roslyn")
+    archive = workspace / f"{name}.tar.gz"
+    with tarfile.open(archive, "w:gz") as bundle:
+        bundle.add(layout, arcname=name)
+    return archive, version
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bench", action="store_true", help="Run the four pinned Linux corpus benchmarks")
     parser.add_argument("--corpora", type=Path, help="Reuse clean checkouts of the pinned corpora")
+    parser.add_argument("--build-windows", action="store_true", help="Also cross-build the Windows x64 archive on Linux")
     args = parser.parse_args()
     check(platform.machine().lower() in {"x86_64", "amd64"} and (WINDOWS or platform.system() == "Linux"),
           "Release builds require native Windows x64 or Linux x64")
     check(not args.bench or not WINDOWS, "Corpus benchmarks require Linux")
     check(not args.corpora or args.bench, "--corpora requires --bench")
+    check(not args.build_windows or not WINDOWS, "--build-windows requires Linux")
     command("git", "rev-parse", "HEAD")
     command("git", "status", "--short")
     command("cargo", "--version")
     os.environ["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1"
     target = "x86_64-pc-windows-msvc" if WINDOWS else "x86_64-unknown-linux-gnu"
-    project = "csharp/RugScan.csproj"
-    publish = ("-p:RuntimeFrameworkVersion=10.0.15", "-p:PublishReadyToRun=true")
     dist = ROOT / "dist"
     dist.mkdir(exist_ok=True)
 
@@ -213,36 +265,30 @@ def main():
         workspace = Path(temporary)
         dotnet = dotnet_sdk(workspace)
         command(dotnet, "--version")
-        cargo_target = ROOT / "rust/target"
-        command("cargo", "build", "--release", "--locked", "--manifest-path", "rust/Cargo.toml",
-                "--target", target, "--target-dir", cargo_target)
-        built = cargo_target / target / "release" / f"rug-scan{SUFFIX}"
-        version = scan(built, "--version", cwd=ROOT).stdout.decode().strip().split()[-1]
-        name = f"rug-scan-{version}-{RID}"
-        layout = workspace / name
-        layout.mkdir()
-        shutil.copy2(built, layout)
-        command(dotnet, "restore", project, "--locked-mode", "-p:SelfContained=true", *publish)
-        command(dotnet, "publish", project, "-c", "Release", "-r", RID, "--self-contained", "true",
-                "--no-restore", *publish, "-o", layout / "roslyn")
-        archive = workspace / f"{name}.tar.gz"
-        with tarfile.open(archive, "w:gz") as bundle:
-            bundle.add(layout, arcname=name)
+        archive, version = build_archive(dotnet, workspace, RID, target)
+        archives = [archive]
         install = workspace / "install"
         install.mkdir()
         with tarfile.open(archive, "r:gz") as bundle:
             bundle.extractall(install, filter="data")
-        scanner = install / name / built.name
-        reference = install / name / "roslyn" / f"RugScan{SUFFIX}"
+        layout = install / archive.name.removesuffix(".tar.gz")
+        scanner = layout / f"rug-scan{SUFFIX}"
+        reference = layout / "roslyn" / f"RugScan{SUFFIX}"
         verify_install(scanner, reference, workspace)
+        if args.build_windows:
+            environment = windows_cross_environment(workspace)
+            windows_archive, _ = build_archive(dotnet, workspace, "win-x64", WINDOWS_TARGET,
+                                               version=version, environment=environment)
+            archives.append(windows_archive)
         if args.bench:
             verify_benchmarks(scanner, reference, workspace,
                               args.corpora.resolve() if args.corpora else workspace / "corpora")
-        with archive.open("rb") as archive_file:
-            digest = hashlib.file_digest(archive_file, "sha256").hexdigest()
-        shutil.copyfile(archive, dist / archive.name)
-        (dist / f"{archive.name}.sha256").write_text(f"{digest}  {archive.name}\n", encoding="ascii")
-        print(f"{digest}  {archive.name}", flush=True)
+        for archive in archives:
+            with archive.open("rb") as archive_file:
+                digest = hashlib.file_digest(archive_file, "sha256").hexdigest()
+            shutil.copyfile(archive, dist / archive.name)
+            (dist / f"{archive.name}.sha256").write_text(f"{digest}  {archive.name}\n", encoding="ascii")
+            print(f"{digest}  {archive.name}", flush=True)
 
 
 if __name__ == "__main__":
