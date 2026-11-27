@@ -18,8 +18,12 @@ Run from the repository root. With no paths, `rug-scan` scans the current direct
 | Rule | Warning |
 |---|---|
 | RUG0013 | An `if` nests more than two levels deep. |
+| RUG0015 | A final `if` can become a guard clause. |
+| RUG0016 | A wrapped argument or parameter list fits on one line. |
 | RUG1001 | A test has no recognized assertion. |
 | RUG1003 | A test waits on a fixed delay. |
+
+RUG0015 checks block-bodied `if` statements at the end of a function, including before common fallback returns such as `return false;`. The scanner infers eligible exits from source syntax. RUG0016 reports at the opening parenthesis when each item already fits on a single line and joining the list keeps the full line within 120 columns. Tabs count as four columns. Comments and directives between items keep the list multiline.
 
 Findings go to stdout. The scan summary goes to stderr. Exit code 0 means the scan completed. With `--deny-warnings`, findings return 1. A scan failure returns 2.
 

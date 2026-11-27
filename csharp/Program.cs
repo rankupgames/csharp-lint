@@ -148,20 +148,17 @@ internal static class Program
 
     private static bool MayHaveFindings(string source)
     {
-        // Escapes and non-ASCII boundaries may overcount; never skip possible syntax.
         if (source.Contains("\\u", StringComparison.Ordinal) || source.Contains("\\U", StringComparison.Ordinal) ||
             source.Contains("Fact", StringComparison.Ordinal) || source.Contains("Theory", StringComparison.Ordinal) ||
             source.Contains("Test", StringComparison.Ordinal))
             return true;
-        var count = 0;
-        for (var i = 0; i + 1 < source.Length; i++)
+
+        for (var i = source.IndexOf("if", StringComparison.Ordinal); i >= 0; i = source.IndexOf("if", i + 2, StringComparison.Ordinal))
         {
-            if (source[i] == 'i' && source[i + 1] == 'f' &&
-                (i == 0 || !WordChar(source[i - 1])) &&
-                (i + 2 == source.Length || !WordChar(source[i + 2])) && ++count == 3)
+            if ((i == 0 || !WordChar(source[i - 1])) && (i + 2 == source.Length || !WordChar(source[i + 2])))
                 return true;
         }
-        return false;
+        return source.Contains('(') && StyleRules.HasListBreak(source);
     }
 
     private static bool WordChar(char value) =>
@@ -178,8 +175,17 @@ internal static class Program
             findings.Add(new Finding(path, point.Line + 1, point.Character + 1, rule, message));
         }
 
-        foreach (var statement in root.DescendantNodes().OfType<IfStatementSyntax>())
+        var lines = tree.GetText().Lines;
+        foreach (var node in root.DescendantNodes())
         {
+            if (node is ArgumentListSyntax or ParameterListSyntax)
+            {
+                if (StyleRules.FitsOnOneLine(node, source, lines))
+                    Report(node.SpanStart, "RUG0016", "keep this list on one line (120 columns)");
+                continue;
+            }
+            if (node is not IfStatementSyntax statement)
+                continue;
             var depth = 1;
             for (var parent = statement.Parent; parent != null; parent = parent.Parent)
             {
@@ -190,6 +196,8 @@ internal static class Program
             }
             if (depth > 2)
                 Report(statement.IfKeyword.SpanStart, "RUG0013", $"if nesting depth {depth} exceeds 2; return early");
+            if (StyleRules.CanUseGuardClause(statement))
+                Report(statement.IfKeyword.SpanStart, "RUG0015", "use a guard clause to reduce nesting");
         }
 
         var testAssertions = new Dictionary<MethodDeclarationSyntax, bool>();

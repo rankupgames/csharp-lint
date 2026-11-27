@@ -1,4 +1,4 @@
-use super::Finding;
+use super::{Finding, RULES};
 use std::collections::HashMap;
 #[cfg(unix)]
 use std::ffi::OsStr;
@@ -106,12 +106,7 @@ impl Cache {
                 let line = usize::try_from(u64::from_le_bytes(input.array()?)).map_err(|_| invalid("cache line overflow"))?;
                 let col = usize::try_from(u64::from_le_bytes(input.array()?)).map_err(|_| invalid("cache column overflow"))?;
                 if line == 0 || col == 0 { return Err(invalid("invalid cache position")); }
-                let rule = match input.array::<1>()?[0] {
-                    0 => "RUG0013",
-                    1 => "RUG1001",
-                    2 => "RUG1003",
-                    _ => return Err(invalid("unknown cache rule")),
-                };
+                let rule = *RULES.get(usize::from(input.array::<1>()?[0])).ok_or_else(|| invalid("unknown cache rule"))?;
                 findings.push(Finding { line, col, rule, message: input.text()? });
             }
             if cache.entries.insert(path, Entry { key, findings, fresh: false }).is_some() {
@@ -145,7 +140,7 @@ impl Cache {
         temporary_name.push(format!(".{}.{}.tmp", std::process::id(), write_time));
         let temporary = parent.join(temporary_name);
         let file = OpenOptions::new().write(true).create_new(true).open(&temporary)?;
-        let result = (|| {
+        let result: io::Result<()> = (|| {
             let mut output = BufWriter::new(file);
             output.write_all(MAGIC)?;
             write_bytes(&mut output, build_id.as_bytes())?;
@@ -163,12 +158,8 @@ impl Cache {
                 for finding in &entry.findings {
                     output.write_all(&(finding.line as u64).to_le_bytes())?;
                     output.write_all(&(finding.col as u64).to_le_bytes())?;
-                    let rule = match finding.rule {
-                        "RUG0013" => 0,
-                        "RUG1001" => 1,
-                        "RUG1003" => 2,
-                        _ => return Err(invalid("unknown finding rule")),
-                    };
+                    let rule = RULES.iter().position(|&rule| rule == finding.rule)
+                        .ok_or_else(|| invalid("unknown finding rule"))? as u8;
                     output.write_all(&[rule])?;
                     write_bytes(&mut output, finding.message.as_bytes())?;
                 }

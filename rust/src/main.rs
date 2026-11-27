@@ -1,5 +1,6 @@
 mod cache;
 mod config;
+mod style;
 mod traversal;
 
 use std::borrow::Cow;
@@ -30,7 +31,8 @@ struct PendingFinding {
     message: String,
 }
 
-const BUILD_ID: &str = concat!(env!("CARGO_PKG_VERSION"), ":8c0abe0b84a3681d3e6852ce2e2a1eecb4f731c5");
+const BUILD_ID: &str = concat!(env!("CARGO_PKG_VERSION"), ":8c0abe0b84a3681d3e6852ce2e2a1eecb4f731c5:style-1");
+const RULES: [&str; 5] = ["RUG0013", "RUG1001", "RUG1003", "RUG0015", "RUG0016"];
 const HELP: &str = "Usage: rug-scan [--config FILE] [--deny-warnings] [--cache FILE] [--roslyn FILE | --pure] [PATH ...]";
 
 fn main() {
@@ -193,7 +195,7 @@ fn run(inputs: &[PathBuf], cache_path: Option<&Path>, roslyn: Option<&Path>, con
             let line = line.parse::<usize>().ok().filter(|&value| value > 0).ok_or_else(invalid)?;
             let col = col.parse::<usize>().ok().filter(|&value| value > 0).ok_or_else(invalid)?;
             let (rule, message) = diagnostic.split_once(": ").ok_or_else(invalid)?;
-            let rule = match rule { "RUG0013" => "RUG0013", "RUG1001" => "RUG1001", "RUG1003" => "RUG1003", _ => return Err(invalid()) };
+            let rule = RULES.iter().copied().find(|&known| known == rule).ok_or_else(invalid)?;
             by_path.get_mut(path).ok_or_else(invalid)?.push(Finding { line, col, rule, message: message.to_owned() });
         }
         for findings in by_path.values_mut() {
@@ -496,18 +498,12 @@ fn expression(text: &str, symbols: &HashSet<String>) -> bool {
 }
 
 fn may_have_findings(src: &[u8]) -> bool {
-    if src.windows(2).any(|word| word == b"\\u" || word == b"\\U") ||
-        [b"Fact".as_slice(), b"Theory", b"Test"].iter().any(|name| src.windows(name.len()).any(|word| word == *name)) {
+    if [b"\\u".as_slice(), b"\\U", b"Fact", b"Theory", b"Test"].iter()
+        .any(|name| src.windows(name.len()).any(|word| word == *name)) {
         return true;
     }
     let word_char = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
-    let mut count = 0;
-    for (i, word) in src.windows(2).enumerate() {
-        if word == b"if" && (i == 0 || !word_char(src[i - 1])) &&
-            (i + 2 == src.len() || !word_char(src[i + 2])) {
-            count += 1;
-            if count == 3 { return true; }
-        }
-    }
-    false
+    src.windows(2).enumerate().any(|(i, word)| word == b"if" &&
+        (i == 0 || !word_char(src[i - 1])) && (i + 2 == src.len() || !word_char(src[i + 2]))) ||
+        (src.contains(&b'(') && style::has_list_break(src))
 }

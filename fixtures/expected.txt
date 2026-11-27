@@ -76,6 +76,20 @@ fixtures/cases/Preprocessor.cs(22,35): warning RUG1003: test 'ElifActive' waits 
 fixtures/cases/Preprocessor.cs(39,10): warning RUG1001: test 'NestedActive' has no assertion
 fixtures/cases/Preprocessor.cs(39,41): warning RUG0013: if nesting depth 3 exceeds 2; return early
 fixtures/cases/Recovery.cs(7,10): warning RUG1001: test 'ConfiguredRecovery' has no assertion
+fixtures/cases/Style.cs(9,9): warning RUG0015: use a guard clause to reduce nesting
+fixtures/cases/Style.cs(16,13): warning RUG0015: use a guard clause to reduce nesting
+fixtures/cases/Style.cs(21,13): warning RUG0015: use a guard clause to reduce nesting
+fixtures/cases/Style.cs(27,9): warning RUG0015: use a guard clause to reduce nesting
+fixtures/cases/Style.cs(30,13): warning RUG0015: use a guard clause to reduce nesting
+fixtures/cases/Style.cs(36,9): warning RUG0015: use a guard clause to reduce nesting
+fixtures/cases/Style.cs(41,9): warning RUG0015: use a guard clause to reduce nesting
+fixtures/cases/Style.cs(46,9): warning RUG0015: use a guard clause to reduce nesting
+fixtures/cases/Style.cs(73,20): warning RUG0016: keep this list on one line (120 columns)
+fixtures/cases/Style.cs(81,12): warning RUG0016: keep this list on one line (120 columns)
+fixtures/cases/Style.cs(84,12): warning RUG0016: keep this list on one line (120 columns)
+fixtures/cases/Style.cs(86,12): warning RUG0016: keep this list on one line (120 columns)
+fixtures/cases/Style.cs(88,12): warning RUG0016: keep this list on one line (120 columns)
+fixtures/cases/Style.cs(109,9): warning RUG0015: use a guard clause to reduce nesting
 fixtures/cases/TestPolicy.cs(6,17): warning RUG1001: test 'QualifiedCall' has no assertion
 fixtures/cases/TestPolicy.cs(9,17): warning RUG1001: test 'BareNameCall' has no assertion
 fixtures/cases/TestPolicy.cs(12,17): warning RUG1001: test 'GenericCall' has no assertion
@@ -94,3 +108,4 @@ fixtures/cases/TestPolicy.cs(59,17): warning RUG1001: test 'TrailingComment' has
 fixtures/cases/Unicode.cs(5,10): warning RUG1001: test 'Missing' has no assertion
 fixtures/cases/Unicode.cs(5,39): warning RUG1003: test 'Missing' waits on a fixed delay; await a condition
 fixtures/cases/Unicode.cs(6,55): warning RUG0013: if nesting depth 3 exceeds 2; return early
+fixtures/cases/WrappedOnly.cs(5,13): warning RUG0016: keep this list on one line (120 columns)

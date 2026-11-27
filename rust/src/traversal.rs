@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::num::NonZeroU16;
 use tree_sitter::{Language, Node, TreeCursor};
-use super::{add, identifier, newline_len, Config, PendingFinding};
+use super::{add, identifier, newline_len, style, Config, PendingFinding};
 
 pub struct Kinds {
     identifier: u16,
@@ -12,6 +12,7 @@ pub struct Kinds {
     attribute_list: u16,
     attribute: u16,
     if_statement: u16,
+    lists: [u16; 2],
     lambda: u16,
     anonymous: u16,
     local_function: u16,
@@ -42,6 +43,7 @@ impl Kinds {
             this_keyword: language.id_for_node_kind("this", false),
             attribute_list: kind("attribute_list"), attribute: kind("attribute"),
             if_statement: kind("if_statement"), lambda: kind("lambda_expression"),
+            lists: [kind("argument_list"), kind("parameter_list")],
             anonymous: kind("anonymous_method_expression"), local_function: kind("local_function_statement"),
             invocation: kind("invocation_expression"), member: kind("member_access_expression"),
             qualified: kind("qualified_name"), alias: kind("alias_qualified_name"), generic: kind("generic_name"),
@@ -93,6 +95,13 @@ pub fn scan(root: Node, src: &[u8], kinds: &Kinds, config: &Config) -> Vec<Pendi
                     add(&mut findings, node, "RUG0013", format!("if nesting depth {} exceeds 2; return early", depth + 1));
                 }
                 if node.child_by_field_id(kinds.alternative.get()).is_none() { depth += 1; }
+                if style::can_use_guard_clause(node, src) {
+                    add(&mut findings, node, "RUG0015", "use a guard clause to reduce nesting".to_owned());
+                }
+            } else if kinds.lists.contains(&kind) {
+                if style::fits_on_one_line(node, src) {
+                    add(&mut findings, node, "RUG0016", "keep this list on one line (120 columns)".to_owned());
+                }
             } else if kind == kinds.method {
                 if let (Some(body), Some(name)) = (node.child_by_field_id(kinds.body.get()), node.child_by_field_id(kinds.name.get())) {
                     scopes.push(Scope::Method(Method { node, body, name, is_test: false, expected_exception: false, assertion: false, calls: Vec::new() }));
