@@ -26,6 +26,36 @@ pub fn has_list_break(src: &[u8]) -> bool {
     false
 }
 
+pub fn has_list_between_directives(src: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(src) else { return true; };
+    let mut previous = None;
+    let mut open = false;
+    for line in text.split(['\r', '\n', '\u{85}', '\u{2028}', '\u{2029}']).map(str::trim) {
+        if line.is_empty() { continue; }
+        if line.starts_with('#') {
+            open = false;
+            previous = None;
+            continue;
+        }
+        // Every wrap must be at a delimiter because each list item occupies one line.
+        if !matches!(previous, Some(b'(' | b',')) && !line.starts_with([')', ',']) { open = false; }
+        let mut line = line.as_bytes();
+        let name = line.iter().take_while(|&&byte| super::word_char(byte)).count();
+        if name != 0 {
+            let tail = line[name..].trim_ascii_start();
+            if let Some(rest) = tail.strip_prefix(b":").and_then(|rest| rest.trim_ascii_start().strip_prefix(b"=")) {
+                // A named argument in this form cannot be part of a diagnostic-free C# list.
+                open = false;
+                line = rest;
+            }
+        }
+        if open && line.contains(&b')') { return true; }
+        open |= line.contains(&b'(');
+        previous = line.last().copied();
+    }
+    false
+}
+
 pub fn can_use_guard_clause(statement: Node, src: &[u8]) -> bool {
     if statement.child_by_field_name("alternative").is_some() ||
         statement.child_by_field_name("condition").is_none_or(|node| node.is_missing()) {
@@ -43,6 +73,14 @@ pub fn can_use_guard_clause(statement: Node, src: &[u8]) -> bool {
 
     let Some(block) = statement.parent().filter(|node| node.kind() == "block") else { return false };
     let Some(owner) = block.parent() else { return false };
+    if owner.has_error() && (owner.child_by_field_name("name").is_some_and(|name| starts_control_statement(&src[name.byte_range()]))
+        || block.prev_named_sibling().is_some_and(|header| header.is_error() && starts_control_statement(&src[header.byte_range()]))) {
+        return false;
+    }
+    if block.has_error() && visit(block, |node| node.has_error(), |node|
+        super::recovery::block_closed_by_pattern_error(node, src).is_some()) {
+        return false;
+    }
     let last_index = u32::try_from(block.named_child_count() - 1).expect("tree-sitter child count");
     let mut trailing = std::iter::successors(block.named_child(last_index), Node::prev_named_sibling)
         .filter(|node| !matches!(node.kind(), "comment" | "local_function_statement"));
@@ -58,7 +96,14 @@ pub fn can_use_guard_clause(statement: Node, src: &[u8]) -> bool {
             !has_return || bare_return(last),
         "accessor_declaration" | "operator_declaration" | "conversion_operator_declaration" => has_return,
         "method_declaration" | "local_function_statement" => has_return || can_exit_without_value(owner, block, src),
-        "lambda_expression" | "anonymous_method_expression" => has_return || has_action_type(owner, src),
+        "lambda_expression" | "anonymous_method_expression" =>
+            owner.parent().is_none_or(|parent| !super::recovery::has_invalid_lambda_initializer(parent, src))
+                && (has_return || has_action_type(owner, src)),
+        "block" => match recovered_accessor(block, owner, src) {
+            Some(b"get") => has_return,
+            Some(_) => !has_return || bare_return(last),
+            None => false,
+        },
         _ => false,
     };
     if !can_exit { return false; }
@@ -76,6 +121,21 @@ pub fn can_use_guard_clause(statement: Node, src: &[u8]) -> bool {
         });
     }
     !overlap
+}
+
+fn starts_control_statement(source: &[u8]) -> bool {
+    let end = source.iter().take_while(|&&byte| super::word_char(byte)).count();
+    matches!(&source[..end], b"if" | b"else" | b"while" | b"for" | b"foreach" | b"switch" | b"using" | b"lock")
+}
+
+fn recovered_accessor<'src>(body: Node, owner: Node, src: &'src [u8]) -> Option<&'src [u8]> {
+    let keyword = &src[body.prev_named_sibling().filter(|node| node.is_error())?.byte_range()];
+    if !matches!(keyword, b"get" | b"set" | b"init" | b"add" | b"remove") { return None; }
+    let property = owner.parent().filter(|node| node.kind() == "global_statement")?.prev_named_sibling()?
+        .named_child(0).filter(|node| node.kind() == "local_declaration_statement" && node.has_error())?;
+    // The C# parser can keep property accessors even after the enclosing type has ended.
+    let terminator = property.child(property.child_count().checked_sub(1)? as u32)?;
+    (terminator.kind() == ";" && terminator.is_missing()).then_some(keyword)
 }
 
 fn simple_return(node: Node, src: &[u8]) -> bool {
@@ -170,6 +230,7 @@ pub fn fits_on_one_line(list: Node, src: &[u8]) -> bool {
     for part in list.children(&mut cursor) {
         match part.kind() {
             "(" | "comment" => continue,
+            ")" if part.start_byte() == part.end_byte() => return false,
             "," | ")" => {
                 if !whitespace(&src[item_end..part.start_byte()]) { return false; }
                 let Some(first) = item_start.take() else { return false };
@@ -188,7 +249,8 @@ pub fn fits_on_one_line(list: Node, src: &[u8]) -> bool {
             }
         }
     }
-    count > 0
+    count > 0 && (!src[start..end].contains(&b'$') || !visit(list, |_| true, |node|
+        node.kind() == "interpolation_brace" && node.start_byte() == node.end_byte()))
 }
 
 fn whitespace(text: &[u8]) -> bool {

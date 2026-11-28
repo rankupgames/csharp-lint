@@ -1,0 +1,249 @@
+--- a/grammar.js
++++ b/grammar.js
+@@ -44,12 +44,14 @@
+   name: 'c_sharp',
+ 
+   conflicts: $ => [
++    [$.tuple_element, $.declaration_pattern, $._lambda_typed_parameter],
++    [$.tuple_element, $._lambda_typed_parameter],
++    [$.global_attribute, $.attribute_target_specifier],
+     [$._simple_name, $.generic_name],
+     [$._simple_name, $.type_parameter],
+     [$._simple_name, $.subpattern],
+ 
+-    [$.tuple_element, $.using_variable_declarator],
+-    [$.tuple_element, $.declaration_expression],
++    [$.tuple_element, $.declaration_pattern],
+ 
+     [$.tuple_pattern, $.parameter],
+     [$.tuple_pattern, $._simple_name],
+@@ -100,8 +102,6 @@
+     [$._reserved_identifier, $.parameter, $.scoped_type],
+     [$._reserved_identifier, $.parameter],
+     [$._simple_name, $.parameter],
+-    [$.tuple_element, $.parameter, $.declaration_expression],
+-    [$.parameter, $.tuple_element],
+ 
+     [$.event_declaration, $.variable_declarator],
+ 
+@@ -229,14 +229,15 @@
+       ';',
+     ),
+ 
+-    global_attribute: $ => seq(
++    global_attribute: $ => prec.dynamic(1, seq(
+       '[',
+-      choice('assembly', 'module'),
+-      ':',
++      $._global_attribute_target,
+       commaSep1($.attribute),
+       optional(','),
+       ']',
+-    ),
++    )),
++
++    _global_attribute_target: _ => seq(choice('assembly', 'module'), ':'),
+ 
+     attribute: $ => seq(
+       field('name', $._name),
+@@ -269,10 +270,10 @@
+     // bogus `:`, or `attribute_target_specifier`), prefer the target-specifier
+     // reading. `_reserved_identifier` still wins when no `:` follows, so
+     // `[field]` continues to parse as collection_expression with identifier.
+-    attribute_target_specifier: _ => prec(1, seq(
+-      choice('field', 'event', 'method', 'param', 'property', 'return', 'type', 'typevar'),
+-      ':',
+-    )),
++    attribute_target_specifier: $ => choice(
++      $._global_attribute_target,
++      prec(1, seq(choice('field', 'event', 'method', 'param', 'property', 'return', 'type', 'typevar'), ':')),
++    ),
+ 
+     _namespace_member_declaration: $ => choice(
+       $.namespace_declaration,
+@@ -299,6 +300,7 @@
+       $.interface_declaration,
+       $.delegate_declaration,
+       $.record_declaration,
++      $.union_declaration,
+     ),
+ 
+     class_declaration: $ => seq(
+@@ -333,6 +335,24 @@
+       repeat($.type_parameter_constraints_clause),
+     ),
+ 
++    union_declaration: $ => prec.dynamic(2, seq(
++      repeat($._attribute_list),
++      repeat($.modifier),
++      'union',
++      field('name', $.identifier),
++      optional($.type_parameter_list),
++      alias($._union_case_list, $.parameter_list),
++      optional($.base_list),
++      repeat($.type_parameter_constraints_clause),
++      $._declaration_list_body,
++    )),
++
++    _union_case_list: $ => seq(
++      '(',
++      commaSep1($.type),
++      ')',
++    ),
++
+     enum_declaration: $ => seq(
+       $._enum_declaration_initializer,
+       choice(
+@@ -475,6 +495,7 @@
+       'struct',
+       'notnull',
+       'unmanaged',
++      seq('allows', 'ref', 'struct'),
+       $.constructor_constraint,
+       field('type', $.type),
+     ),
+@@ -548,6 +569,7 @@
+       $.event_declaration,
+       $.event_field_declaration,
+       $.record_declaration,
++      $.union_declaration,
+       $.constructor_declaration,
+       $.destructor_declaration,
+       $.indexer_declaration,
+@@ -1006,7 +1028,7 @@
+ 
+     tuple_element: $ => seq(
+       field('type', $.type),
+-      field('name', optional($.identifier)),
++      optional($._variable_designation),
+     ),
+ 
+     statement: $ => prec(1, choice(
+@@ -1037,11 +1059,11 @@
+       alias($.preproc_if_in_top_level, $.preproc_if),
+     )),
+ 
+-    break_statement: _ => seq('break', ';'),
++    break_statement: $ => seq('break', optional($.identifier), ';'),
+ 
+     checked_statement: $ => seq(choice('checked', 'unchecked'), $.block),
+ 
+-    continue_statement: _ => seq('continue', ';'),
++    continue_statement: $ => seq('continue', optional($.identifier), ';'),
+ 
+     do_statement: $ => seq(
+       'do',
+@@ -1362,6 +1384,7 @@
+     ),
+ 
+     recursive_pattern: $ => prec.left(choice(
++      seq($.parenthesized_pattern, $.property_pattern_clause),
+       // name followed by positional pattern WITH variable designation
+       prec.dynamic(1, seq(
+         field('type', $._name),
+@@ -1542,7 +1565,7 @@
+     ),
+ 
+     assignment_expression: $ => seq(
+-      field('left', $.lvalue_expression),
++      field('left', choice($.lvalue_expression, $.invocation_expression, $.postfix_unary_expression)),
+       field('operator',
+         choice(
+           '=',
+@@ -1626,6 +1649,7 @@
+         // multiplication rather than a cast of a dereference.
+         prec.dynamic(-2, $.parenthesized_expression),
+         prec.dynamic(-2, alias($._pointer_cast_expression, $.cast_expression)),
++        prec.dynamic(-2, $.postfix_unary_expression),
+       ),
+     )),
+ 
+@@ -1911,10 +1935,14 @@
+     _lambda_expression_init: $ => prec(-1, seq(
+       repeat($._attribute_list),
+       repeat(prec(-1, alias(choice('static', 'async'), $.modifier))),
+-      optional(field('type', $.type)),
+-      field('parameters', $._lambda_parameters),
+-    ),
+-    ),
++      choice(
++        seq(
++          optional(field('type', $.type)),
++          field('parameters', $._lambda_parameters),
++        ),
++        prec.dynamic(1, field('parameters', alias($._lambda_typed_parameters, $.parameter_list))),
++      ),
++    )),
+ 
+     _lambda_parameters: $ => prec(-1, choice(
+       $.parameter_list,
+@@ -1926,6 +1954,18 @@
+       $._implicit_parameter_list_with_modifiers,
+     )),
+ 
++    // With '=>', prefer typed parameters over a tuple return type.
++    _lambda_typed_parameters: $ => seq(
++      '(',
++      commaSep2(alias($._lambda_typed_parameter, $.parameter)),
++      ')',
++    ),
++
++    _lambda_typed_parameter: $ => seq(
++      field('type', $.type),
++      $._variable_designation,
++    ),
++
+     // C# 14 simple-lambda parameter list with modifiers. Each element is
+     // either a bare identifier or one or more modifiers (scoped/ref/out/in/
+     // readonly) followed by an identifier. The opening token is the
+@@ -1934,6 +1974,7 @@
+       $._lambda_paren_open,
+       commaSep1(choice(
+         seq(
++          repeat($._attribute_list),
+           repeat1(alias(
+             choice('scoped', 'ref', 'out', 'in', 'readonly'),
+             $.modifier,
+--- a/src/scanner.c
++++ b/src/scanner.c
+@@ -269,6 +269,27 @@
+             continue;
+         }
+ 
++        while (lexer->lookahead == '[') {
++            unsigned depth = 0;
++            int32_t quote = 0;
++            do {
++                c = lexer->lookahead;
++                if (c == 0) BAIL;
++                advance(lexer);
++                if (quote) {
++                    if (c == '\\' && lexer->lookahead != 0) advance(lexer);
++                    else if (c == quote) quote = 0;
++                } else if (c == '"' || c == 39) {
++                    quote = c;
++                } else if (c == '[') {
++                    depth++;
++                } else if (c == ']') {
++                    depth--;
++                }
++            } while (depth > 0);
++            skip_ws_and_comments(lexer);
++        }
++
+         // Consume identifier-tokens in this element. Each one is either a
+         // parameter modifier (`scoped`/`ref`/`out`/`in`/`readonly`) — in which
+         // case we continue looking for more — or the parameter name, which
+@@ -540,8 +561,10 @@
+                     interpolation.string_type |= RAW;
+                     array_push(&scanner->interpolation_stack, interpolation);
+                 }
+-                // If we find 1 or 3 quotes, we push an interpolation.
+-                // If there's only two quotes, that's just an empty string
++                else {
++                    interpolation.string_type |= REGULAR;
++                    array_push(&scanner->interpolation_stack, interpolation);
++                }
+             } else {
+                 interpolation.string_type |= REGULAR;
+                 array_push(&scanner->interpolation_stack, interpolation);

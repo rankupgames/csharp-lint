@@ -1,20 +1,22 @@
 mod cache;
 mod config;
+mod lsp;
+mod recovery;
 mod style;
 mod traversal;
+mod unity;
 
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use rayon::prelude::*;
-use tree_sitter::{Node, Parser};
+use tree_sitter::{InputEdit, Node, Parser, Point, Tree};
 use config::Config;
 
 #[derive(Clone)]
@@ -31,19 +33,21 @@ struct PendingFinding {
     message: String,
 }
 
-const BUILD_ID: &str = concat!(env!("CARGO_PKG_VERSION"), ":8c0abe0b84a3681d3e6852ce2e2a1eecb4f731c5:style-1");
+const BUILD_ID: &str = concat!(
+    env!("CARGO_PKG_VERSION"), ":syntax-10:", env!("RUG_GRAMMAR_BUILD_ID"),
+);
 const RULES: [&str; 5] = ["RUG0013", "RUG1001", "RUG1003", "RUG0015", "RUG0016"];
-const HELP: &str = "Usage: rug-scan [--config FILE] [--deny-warnings] [--cache FILE] [--roslyn FILE | --pure] [PATH ...]";
+const HELP: &str = "Usage: rug-scan [--config FILE] [--deny-warnings] [--cache FILE] [--unity-rsp-dir DIR] [PATH ...]\n       rug-scan --lsp [--config FILE] [--unity-rsp-dir DIR]";
 
 fn main() {
     let start = Instant::now();
     let result = (|| {
         let mut inputs = Vec::new();
         let mut cache_path = None;
-        let mut roslyn = None;
         let mut config_path = None;
+        let mut unity_dir = None;
         let mut deny_warnings = false;
-        let mut pure = false;
+        let mut server = false;
         let mut args = std::env::args_os().skip(1);
         while let Some(arg) = args.next() {
             if arg == "--help" || arg == "-h" {
@@ -57,30 +61,32 @@ fn main() {
                 break;
             } else if arg == "--deny-warnings" {
                 deny_warnings = true;
+            } else if arg == "--lsp" {
+                server = true;
             } else if arg == "--pure" {
-                pure = true;
+                // Older scripts already use this flag for native scanning.
             } else if arg == "--config" {
                 if config_path.is_some() { return Err(io::Error::new(io::ErrorKind::InvalidInput, "duplicate --config")); }
                 config_path = Some(PathBuf::from(args.next().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "--config requires a file"))?));
             } else if arg == "--cache" {
                 if cache_path.is_some() { return Err(io::Error::new(io::ErrorKind::InvalidInput, "duplicate --cache")); }
                 cache_path = Some(PathBuf::from(args.next().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "--cache requires a file"))?));
-            } else if arg == "--roslyn" {
-                if roslyn.is_some() { return Err(io::Error::new(io::ErrorKind::InvalidInput, "duplicate --roslyn")); }
-                roslyn = Some(PathBuf::from(args.next().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "--roslyn requires a binary"))?));
+            } else if arg == "--unity-rsp-dir" {
+                if unity_dir.is_some() { return Err(io::Error::new(io::ErrorKind::InvalidInput, "duplicate --unity-rsp-dir")); }
+                unity_dir = Some(PathBuf::from(args.next().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "--unity-rsp-dir requires a directory"))?));
             } else if arg.to_string_lossy().starts_with("--") {
                 return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("unknown option: {}", arg.to_string_lossy())));
             } else { inputs.push(PathBuf::from(arg)); }
         }
-        if inputs.is_empty() { inputs.push(PathBuf::from(".")); }
-        if pure && roslyn.is_some() {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "--pure and --roslyn cannot be combined"));
-        }
-        if !pure && roslyn.is_none() {
-            roslyn = bundled_roslyn()?;
-        }
         let config = Config::load(config_path.as_deref())?;
-        run(&inputs, cache_path.as_deref(), roslyn.as_deref(), &config, start)
+        if server {
+            if !inputs.is_empty() || cache_path.is_some() || deny_warnings {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "--lsp does not accept paths, --cache, or --deny-warnings"));
+            }
+            return lsp::run(&config, unity_dir.as_deref());
+        }
+        if inputs.is_empty() { inputs.push(PathBuf::from(".")); }
+        run(&inputs, cache_path.as_deref(), unity_dir.as_deref(), &config, start)
             .map(|count| deny_warnings && count != 0)
     })();
     match result {
@@ -93,140 +99,105 @@ fn main() {
     }
 }
 
-fn bundled_roslyn() -> io::Result<Option<PathBuf>> {
-    let mut directory = std::env::current_exe()?;
-    directory.pop();
-    directory.push("roslyn");
-    match fs::metadata(&directory) {
-        Ok(_) => Ok(Some(directory.join(format!("RugScan{}", std::env::consts::EXE_SUFFIX)))),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error),
+struct Syntax {
+    primary: tree_sitter::Language,
+    primary_kinds: traversal::Kinds,
+    recovery: tree_sitter::Language,
+    recovery_kinds: traversal::Kinds,
+}
+
+struct Parsers {
+    primary: Parser,
+    recovery: Option<Parser>,
+}
+
+impl Syntax {
+    fn new() -> Self {
+        unsafe extern "C" { fn tree_sitter_rug_c_sharp() -> *const (); }
+        let primary = tree_sitter_c_sharp::LANGUAGE.into();
+        // The extended grammar uses the same Tree-sitter C ABI and is linked by build.rs.
+        let recovery = unsafe { tree_sitter_language::LanguageFn::from_raw(tree_sitter_rug_c_sharp) }.into();
+        let primary_kinds = traversal::Kinds::new(&primary);
+        let recovery_kinds = traversal::Kinds::new(&recovery);
+        Self { primary, primary_kinds, recovery, recovery_kinds }
+    }
+
+    fn parsers(&self) -> Parsers {
+        Parsers { primary: make_parser(&self.primary), recovery: None }
     }
 }
 
-fn fallback_identity(binary: &Path) -> io::Result<String> {
-    let apphost = cache::metadata_id(&fs::metadata(binary)?)?;
-    let assembly = binary.with_extension("dll");
-    let mut hash = DefaultHasher::new();
-    match fs::read(&assembly) {
-        Ok(bytes) => bytes.hash(&mut hash),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
-    }
-    Ok(format!("{}:{apphost}:{:016x}", binary.display(), hash.finish()))
+fn make_parser(language: &tree_sitter::Language) -> Parser {
+    let mut parser = Parser::new();
+    parser.set_language(language).expect("C# grammar");
+    parser
 }
 
-fn run(inputs: &[PathBuf], cache_path: Option<&Path>, roslyn: Option<&Path>, config: &Config, start: Instant) -> io::Result<usize> {
+fn run(inputs: &[PathBuf], cache_path: Option<&Path>, unity_dir: Option<&Path>, config: &Config, start: Instant) -> io::Result<usize> {
     let cwd = std::env::current_dir()?;
-    let roslyn = roslyn.map(fs::canonicalize).transpose()?;
-    let roslyn = roslyn.as_deref();
-    let files = collect_files(inputs, &cwd)?;
-    let language = tree_sitter_c_sharp::LANGUAGE.into();
-    let kinds = traversal::Kinds::new(&language);
+    let unity_sources = unity_dir.map(|dir| unity::load(dir, &cwd, inputs)).transpose()?;
+    let mut files: Vec<PathBuf> = match &unity_sources {
+        Some(sources) => sources.keys().cloned().collect(),
+        None => collect_files(inputs, &cwd)?,
+    };
+    files.sort_by_cached_key(|path| relative_path(path, &cwd).into_bytes());
+    let defines_for = |path: &Path| {
+        unity_sources.as_ref().and_then(|sources| sources.get(path)).map(|defines| defines.as_ref())
+    };
+    let syntax = Syntax::new();
     let skipped = AtomicUsize::new(0);
     let cached = AtomicUsize::new(0);
     let config_json = serde_json::to_string(config)?;
     let mut config_hash = DefaultHasher::new();
     config_json.hash(&mut config_hash);
     let config_id = config_hash.finish();
-    let build_id = match (cache_path, roslyn) {
-        (Some(_), Some(binary)) => format!("{BUILD_ID}:hybrid:{}:{config_id:016x}", fallback_identity(binary)?),
-        _ => format!("{BUILD_ID}:pure:{config_id:016x}"),
-    };
+    let build_id = format!("{BUILD_ID}:native:{config_id:016x}");
     let mut cache = cache_path.map(|path| cache::Cache::load(path, &build_id)).transpose()?;
     let scans: io::Result<Vec<_>> = files
         .par_iter()
         .map_init(
-            || {
-                let mut parser = Parser::new();
-                parser.set_language(&language).expect("C# grammar");
-                parser
-            },
-            |parser, path| {
-                let Some(cache) = cache.as_ref() else { return scan(parser, path, &kinds, &skipped, roslyn.is_some(), config).map(|findings| (findings, None)); };
-                let before = fs::metadata(path)?;
-                if let Some(findings) = cache.lookup(path, &before)? {
+            || syntax.parsers(),
+            |parsers, path| {
+                let defines = defines_for(path);
+                let source_metadata = defines.map(|_| unity::source_metadata(path)).transpose()?;
+                let Some(cache) = cache.as_ref() else { return scan(parsers, path, &syntax, &skipped, config, defines).map(|findings| (findings, None)); };
+                let before = match source_metadata {
+                    Some(metadata) => metadata,
+                    None => fs::metadata(path)?,
+                };
+                if let Some(findings) = cache.lookup(path, &before, defines.map(|set| set.fingerprint))? {
                     cached.fetch_add(1, Ordering::Relaxed);
-                    return Ok((Some(findings.to_vec()), None));
+                    return Ok((findings.to_vec(), None));
                 }
-                let findings = scan(parser, path, &kinds, &skipped, roslyn.is_some(), config)?;
+                let findings = scan(parsers, path, &syntax, &skipped, config, defines)?;
                 let after = fs::metadata(path)?;
                 if !cache::same_metadata(&before, &after)? { return Err(io::Error::other(format!("file changed during scan: {}", path.display()))); }
                 Ok((findings, Some(after)))
             },
         )
         .collect();
-    let mut scans = scans?;
-    let error_files: Vec<_> = files.iter().zip(&scans).filter_map(|(path, (findings, _))| findings.is_none().then_some(path)).collect();
-    if !error_files.is_empty() {
-        let binary = roslyn.expect("hybrid error files");
-        let mut paths = Vec::new();
-        if !config.assertions.is_empty() {
-            paths.extend_from_slice(config_json.as_bytes());
-            paths.push(0);
-        }
-        for path in &error_files {
-            let text = path.to_str().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "RugScan path is not UTF-8"))?;
-            paths.extend_from_slice(text.as_bytes());
-            paths.push(0);
-        }
-        let stdin_mode = if config.assertions.is_empty() { "-" } else { "--configured-stdin" };
-        let mut child = Command::new(binary).arg(stdin_mode).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()
-            .map_err(|error| io::Error::other(format!("RugScan {} failed: {error}", binary.display())))?;
-        let written = child.stdin.take().expect("piped stdin").write_all(&paths);
-        if let Err(error) = written {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(io::Error::other(format!("RugScan stdin failed: {error}")));
-        }
-        let result = child.wait_with_output()?;
-        if !result.status.success() {
-            return Err(io::Error::other(format!("RugScan {} exited {}: {}", binary.display(), result.status, String::from_utf8_lossy(&result.stderr).trim())));
-        }
-        let mut by_path: std::collections::HashMap<_, _> = files.iter().zip(&mut scans)
-            .filter(|(_, (findings, _))| findings.is_none())
-            .map(|(path, (findings, _))| (relative_path(path, &cwd), findings.insert(Vec::new()))).collect();
-        let text = std::str::from_utf8(&result.stdout).map_err(|_| io::Error::other("invalid RugScan UTF-8 output"))?;
-        for row in text.lines() {
-            let invalid = || io::Error::other(format!("invalid RugScan finding: {row}"));
-            let (position, diagnostic) = row.rsplit_once("): warning ").ok_or_else(invalid)?;
-            let (path, coordinates) = position.rsplit_once('(').ok_or_else(invalid)?;
-            let (line, col) = coordinates.split_once(',').ok_or_else(invalid)?;
-            let line = line.parse::<usize>().ok().filter(|&value| value > 0).ok_or_else(invalid)?;
-            let col = col.parse::<usize>().ok().filter(|&value| value > 0).ok_or_else(invalid)?;
-            let (rule, message) = diagnostic.split_once(": ").ok_or_else(invalid)?;
-            let rule = RULES.iter().copied().find(|&known| known == rule).ok_or_else(invalid)?;
-            by_path.get_mut(path).ok_or_else(invalid)?.push(Finding { line, col, rule, message: message.to_owned() });
-        }
-        for findings in by_path.values_mut() {
-            findings.sort_by(|a, b| (a.line, a.col, a.rule).cmp(&(b.line, b.col, b.rule)));
-        }
-        if cache.is_some() {
-            for (path, (_, metadata)) in files.iter().zip(&scans) {
-                if let Some(before) = metadata {
-                    if !cache::same_metadata(before, &fs::metadata(path)?)? {
-                        return Err(io::Error::other(format!("file changed during Roslyn scan: {}", path.display())));
-                    }
-                }
-            }
-        }
-    }
+    let scans = scans?;
     if let (Some(cache), Some(path)) = (cache.as_mut(), cache_path) {
         for (file, (findings, metadata)) in files.iter().zip(&scans) {
-            if let Some(metadata) = metadata { cache.insert(file, metadata, findings.as_ref().expect("resolved findings").clone())?; }
+            if let Some(metadata) = metadata {
+                cache.insert(file, metadata, defines_for(file).map(|set| set.fingerprint), findings.clone())?;
+            }
         }
         cache.save(path, &build_id)?;
     }
-    let count: usize = scans.iter().map(|(findings, _)| findings.as_ref().expect("resolved findings").len()).sum();
+    let mut count = 0;
     let mut output = io::BufWriter::new(io::stdout().lock());
     for (path, (findings, _)) in files.iter().zip(scans) {
+        if findings.is_empty() {
+            continue;
+        }
+        count += findings.len();
         let relative = relative_path(path, &cwd);
-        for f in findings.expect("resolved findings") {
+        for f in findings {
             writeln!(output, "{relative}({},{}): warning {}: {}", f.line, f.col, f.rule, f.message)?;
         }
     }
     output.flush()?;
-    if roslyn.is_some() { eprintln!("{} parse errors sent to Roslyn", error_files.len()); }
     eprintln!("{} files, {count} findings, {} skipped, {} cached, {} ms", files.len(), skipped.load(Ordering::Relaxed), cached.load(Ordering::Relaxed), start.elapsed().as_millis());
     Ok(count)
 }
@@ -245,6 +216,14 @@ fn absolute_path(path: &Path, cwd: &Path) -> PathBuf {
 }
 
 fn relative_path(path: &Path, cwd: &Path) -> String {
+    if let Ok(relative) = path.strip_prefix(cwd) {
+        let display = relative.to_string_lossy();
+        return if std::path::MAIN_SEPARATOR == '/' {
+            display.into_owned()
+        } else {
+            display.replace(std::path::MAIN_SEPARATOR, "/")
+        };
+    }
     let mut path_parts = path.components().peekable();
     let mut cwd_parts = cwd.components().peekable();
     while path_parts.peek().is_some() && path_parts.peek() == cwd_parts.peek() {
@@ -278,33 +257,80 @@ fn collect_files(inputs: &[PathBuf], cwd: &Path) -> io::Result<Vec<PathBuf>> {
             files.push(path);
         }
     }
-    files.sort_by_cached_key(|path| relative_path(path, cwd).into_bytes());
     Ok(files)
 }
 
-fn scan(parser: &mut Parser, path: &Path, kinds: &traversal::Kinds, skipped: &AtomicUsize, hybrid: bool, config: &Config) -> io::Result<Option<Vec<Finding>>> {
+fn scan(parsers: &mut Parsers, path: &Path, syntax: &Syntax, skipped: &AtomicUsize, config: &Config, defines: Option<&unity::Defines>) -> io::Result<Vec<Finding>> {
     let bytes = fs::read(path)?;
     if !may_have_findings(&bytes) {
         skipped.fetch_add(1, Ordering::Relaxed);
-        return Ok(Some(Vec::new()));
+        return Ok(Vec::new());
     }
     let src = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes);
-    let parsed = preprocess(src);
-    let tree = parser.parse(parsed.as_ref(), None).ok_or_else(|| io::Error::other("parse failed"))?;
-    if hybrid && tree.root_node().has_error() { return Ok(None); }
-    let pending = traversal::scan(tree.root_node(), src, kinds, config);
+    let parsed = preprocess(src, defines);
+    let tree = parsers.primary.parse(parsed.as_ref(), None).ok_or_else(|| io::Error::other("parse failed"))?;
+    let findings = analyze(parsers, &tree, parsed.as_ref(), src, syntax, config, None);
+    Ok(cli_findings(src, findings))
+}
+
+fn analyze(
+    parsers: &mut Parsers, tree: &Tree, parsed: &[u8], source: &[u8],
+    syntax: &Syntax, config: &Config, recovery_tree: Option<&mut Option<Tree>>,
+) -> Vec<PendingFinding> {
+    let primary = tree.root_node();
+    let parse_error = primary.has_error();
+    let ambiguous_union = !parse_error && recovery::has_ambiguous_union(primary, parsed);
+    let mut partial = None;
+    let recovered = if parse_error || ambiguous_union {
+        let repaired = if parse_error { recovery::repair(&mut parsers.primary, tree, parsed, source).ok() } else { None };
+        repaired.map(|repair| (repair, &syntax.primary_kinds)).or_else(|| {
+            let extended_parser = parsers.recovery.get_or_insert_with(|| make_parser(&syntax.recovery));
+            let previous_recovery = recovery_tree.as_ref().and_then(|tree| tree.as_ref());
+            let extended = extended_parser.parse(parsed, previous_recovery)?;
+            if let Some(tree) = recovery_tree { *tree = Some(extended.clone()); }
+            let (resolved, suffix) = if extended.root_node().has_error() {
+                match recovery::repair(extended_parser, &extended, parsed, source) {
+                    Ok(repair) => repair,
+                    Err(rewritten) => {
+                        // Preserve modern constructs for best-effort native diagnostics.
+                        partial = Some(rewritten.unwrap_or(extended));
+                        return None;
+                    }
+                }
+            } else {
+                (extended, Vec::new())
+            };
+            if ambiguous_union && recovery::has_ambiguous_union(resolved.root_node(), parsed) { return None; }
+            Some(((resolved, suffix), &syntax.recovery_kinds))
+        })
+    } else {
+        None
+    };
+    if parse_error && recovered.is_none() && !may_have_test_or_if(source) && !style::has_list_between_directives(source) {
+        return Vec::new();
+    }
+    let (root, suffix, kinds) = match &recovered {
+        Some(((tree, suffix), kinds)) => (tree.root_node(), suffix.as_slice(), *kinds),
+        None => partial.as_ref().map_or((primary, &[][..], &syntax.primary_kinds),
+            |tree| (tree.root_node(), &[][..], &syntax.recovery_kinds)),
+    };
+    let completed_source = if suffix.is_empty() { Cow::Borrowed(source) } else { Cow::Owned([source, suffix].concat()) };
+    traversal::scan(root, &completed_source, source.len(), kinds, config)
+}
+
+fn cli_findings(source: &[u8], pending: Vec<PendingFinding>) -> Vec<Finding> {
     let mut findings = Vec::with_capacity(pending.len());
     if !pending.is_empty() {
-        let starts = line_starts(src);
+        let starts = line_starts(source);
         for finding in pending {
             let offset = finding.byte_offset;
             let line = starts.partition_point(|&start| start <= offset) - 1;
-            let col = String::from_utf8_lossy(&src[starts[line]..offset]).encode_utf16().count() + 1;
+            let col = String::from_utf8_lossy(&source[starts[line]..offset]).encode_utf16().count() + 1;
             findings.push(Finding { line: line + 1, col, rule: finding.rule, message: finding.message });
         }
     }
     findings.sort_by(|a, b| (a.line, a.col, a.rule).cmp(&(b.line, b.col, b.rule)));
-    Ok(Some(findings))
+    findings
 }
 
 fn identifier<'a>(node: Node, src: &'a [u8]) -> Cow<'a, str> {
@@ -314,6 +340,42 @@ fn identifier<'a>(node: Node, src: &'a [u8]) -> Cow<'a, str> {
 
 fn add(findings: &mut Vec<PendingFinding>, node: Node, rule: &'static str, message: String) {
     findings.push(PendingFinding { byte_offset: node.start_byte(), rule, message });
+}
+
+fn source_edit(old: &[u8], new: &[u8]) -> Option<InputEdit> {
+    let mut start_byte = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    if start_byte == old.len() && start_byte == new.len() { return None; }
+    // Keep edit edges on UTF-8 boundaries when two characters share leading or trailing bytes.
+    let continuation = |byte: &u8| *byte & 0xc0 == 0x80;
+    while start_byte > 0
+        && (old.get(start_byte).is_some_and(continuation) || new.get(start_byte).is_some_and(continuation)) {
+        start_byte -= 1;
+    }
+    let mut suffix = old[start_byte..].iter().rev().zip(new[start_byte..].iter().rev())
+        .take_while(|(a, b)| a == b).count();
+    while old.get(old.len() - suffix).is_some_and(continuation) {
+        suffix -= 1;
+    }
+    let old_end_byte = old.len() - suffix;
+    let new_end_byte = new.len() - suffix;
+    let start_position = advance(Point::new(0, 0), &old[..start_byte]);
+    Some(InputEdit {
+        start_byte, old_end_byte, new_end_byte, start_position,
+        old_end_position: advance(start_position, &old[start_byte..old_end_byte]),
+        new_end_position: advance(start_position, &new[start_byte..new_end_byte]),
+    })
+}
+
+fn advance(mut point: Point, bytes: &[u8]) -> Point {
+    for &byte in bytes {
+        if byte == b'\n' {
+            point.row += 1;
+            point.column = 0;
+        } else {
+            point.column += 1;
+        }
+    }
+    point
 }
 
 fn newline_len(src: &[u8], i: usize) -> usize {
@@ -340,19 +402,19 @@ fn line_starts(src: &[u8]) -> Vec<usize> {
 
 #[derive(Clone, Copy)]
 enum Token {
-    Code { close: usize, braces: usize },
+    Code { close: usize, braces: usize, parens: usize },
     Comment,
-    String { quotes: usize, dollars: usize, verbatim: bool },
+    String { start: usize, quotes: usize, dollars: usize, verbatim: bool, multiline: bool },
 }
 
 // Only active text changes lexer state. Disabled text is directive trivia.
-fn preprocess(src: &[u8]) -> Cow<'_, [u8]> {
+fn preprocess<'a>(src: &'a [u8], defines: Option<&unity::Defines>) -> Cow<'a, [u8]> {
     if !src.contains(&b'#') { return Cow::Borrowed(src); }
     let mut result = src.to_vec();
-    let mut symbols = HashSet::new();
+    let mut symbols = defines.map_or_else(|| Cow::Owned(BTreeSet::new()), |set| Cow::Borrowed(&set.names));
     let mut branches = Vec::new();
     let mut active = true;
-    let mut tokens = vec![Token::Code { close: 0, braces: 0 }];
+    let mut tokens = vec![Token::Code { close: 0, braces: 0, parens: 0 }];
     let mut start = 0;
     while start < src.len() {
         let mut end = start;
@@ -367,8 +429,8 @@ fn preprocess(src: &[u8]) -> Cow<'_, [u8]> {
             let (name, rest) = text.split_at(split);
             let rest = rest.split("//").next().unwrap_or("").trim();
             match name {
-                "define" if active => { symbols.insert(rest.to_owned()); }
-                "undef" if active => { symbols.remove(rest); }
+                "define" if active => { symbols.to_mut().insert(rest.to_owned()); }
+                "undef" if active => { symbols.to_mut().remove(rest); }
                 "if" => {
                     let enabled = expression(rest, &symbols);
                     branches.push((active, enabled));
@@ -387,7 +449,7 @@ fn preprocess(src: &[u8]) -> Cow<'_, [u8]> {
                 _ => {}
             }
         } else if active {
-            lex(&src[start..next], &mut tokens);
+            lex(&src[start..next], start, &mut tokens);
         }
         if directive || !active { result[start..end].fill(b' '); }
         start = next;
@@ -395,14 +457,14 @@ fn preprocess(src: &[u8]) -> Cow<'_, [u8]> {
     Cow::Owned(result)
 }
 
-fn lex(src: &[u8], tokens: &mut Vec<Token>) {
+fn lex(src: &[u8], offset: usize, tokens: &mut Vec<Token>) {
     let mut i = 0;
     while i < src.len() {
         match *tokens.last().unwrap() {
             Token::Comment => {
                 if src[i..].starts_with(b"*/") { tokens.pop(); i += 2; } else { i += 1; }
             }
-            Token::String { quotes, dollars, verbatim } => {
+            Token::String { start, quotes, dollars, verbatim, multiline } => {
                 if quotes == 1 && !verbatim && src[i] == b'\\' { i = (i + 2).min(src.len()); }
                 else if src[i] == b'"' {
                     let n = src[i..].iter().take_while(|&&c| c == b'"').count();
@@ -414,13 +476,16 @@ fn lex(src: &[u8], tokens: &mut Vec<Token>) {
                     if quotes == 1 && n >= 2 { i += 2; }
                     else if n >= dollars {
                         i += n;
-                        tokens.push(Token::Code { close: dollars, braces: 0 });
+                        tokens.push(Token::Code { close: dollars, braces: 0, parens: 0 });
                     } else { i += n; }
                 } else if quotes == 1 && !verbatim && newline_len(src, i) > 0 {
                     tokens.pop();
+                } else if quotes > 1 && !multiline && newline_len(src, i) > 0 {
+                    *tokens.last_mut().unwrap() = Token::String { start, quotes, dollars, verbatim, multiline: true };
+                    i += 1;
                 } else { i += 1; }
             }
-            Token::Code { close, braces } => {
+            Token::Code { close, braces, parens } => {
                 if src[i..].starts_with(b"//") { return; }
                 if src[i..].starts_with(b"/*") { tokens.push(Token::Comment); i += 2; continue; }
                 if src[i] == b'\'' {
@@ -436,9 +501,12 @@ fn lex(src: &[u8], tokens: &mut Vec<Token>) {
                     if braces == 0 && src[i..].iter().take_while(|&&c| c == b'}').count() >= close {
                         tokens.pop(); i += close; continue;
                     }
-                    *tokens.last_mut().unwrap() = Token::Code { close, braces: braces.saturating_sub(1) };
+                    *tokens.last_mut().unwrap() = Token::Code { close, braces: braces.saturating_sub(1), parens };
                 } else if close > 0 && src[i] == b'{' {
-                    *tokens.last_mut().unwrap() = Token::Code { close, braces: braces + 1 };
+                    *tokens.last_mut().unwrap() = Token::Code { close, braces: braces + 1, parens };
+                } else if close > 0 && matches!(src[i], b'(' | b')') {
+                    let parens = if src[i] == b'(' { parens + 1 } else { parens.saturating_sub(1) };
+                    *tokens.last_mut().unwrap() = Token::Code { close, braces, parens };
                 }
                 let mut j = i;
                 let mut dollars = 0;
@@ -449,7 +517,7 @@ fn lex(src: &[u8], tokens: &mut Vec<Token>) {
                 if src.get(j) == Some(&b'"') {
                     let n = src[j..].iter().take_while(|&&c| c == b'"').count();
                     let quotes = if !verbatim && n >= 3 { n } else { 1 };
-                    tokens.push(Token::String { quotes, dollars, verbatim });
+                    tokens.push(Token::String { start: offset + i, quotes, dollars, verbatim, multiline: false });
                     i = j + quotes;
                 } else { i += 1; }
             }
@@ -457,8 +525,8 @@ fn lex(src: &[u8], tokens: &mut Vec<Token>) {
     }
 }
 
-fn expression(text: &str, symbols: &HashSet<String>) -> bool {
-    struct Expr<'a> { text: &'a str, symbols: &'a HashSet<String> }
+fn expression(text: &str, symbols: &BTreeSet<String>) -> bool {
+    struct Expr<'a> { text: &'a str, symbols: &'a BTreeSet<String> }
     impl Expr<'_> {
         fn eat(&mut self, token: &str) -> bool {
             self.text = self.text.trim_start();
@@ -466,7 +534,10 @@ fn expression(text: &str, symbols: &HashSet<String>) -> bool {
         }
         fn atom(&mut self) -> Option<bool> {
             if self.eat("!") { return Some(!self.atom()?); }
-            if self.eat("(") { let value = self.or()?; return self.eat(")").then_some(value); }
+            if self.eat("(") {
+                let value = self.or()?;
+                return (self.eat(")") || self.text.is_empty()).then_some(value);
+            }
             self.text = self.text.trim_start();
             let end = self.text.find(|c: char| !c.is_alphanumeric() && c != '_').unwrap_or(self.text.len());
             if end == 0 { return None; }
@@ -498,12 +569,27 @@ fn expression(text: &str, symbols: &HashSet<String>) -> bool {
 }
 
 fn may_have_findings(src: &[u8]) -> bool {
-    if [b"\\u".as_slice(), b"\\U", b"Fact", b"Theory", b"Test"].iter()
-        .any(|name| src.windows(name.len()).any(|word| word == *name)) {
-        return true;
-    }
-    let word_char = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+    may_have_test_or_if(src) || (src.contains(&b'(') && style::has_list_break(src))
+}
+
+fn word_char(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_'
+}
+
+fn may_have_tests(src: &[u8]) -> bool {
+    src.windows(2).any(|word| matches!(word, b"\\u" | b"\\U"))
+        || src.iter().position(|&byte| byte == b'[').is_some_and(|open|
+            src[open..].split(|&byte| !word_char(byte)).any(traversal::is_test_attribute))
+}
+
+fn may_have_test_or_if(src: &[u8]) -> bool {
+    may_have_tests(src) || may_have_if(src)
+}
+
+fn may_have_if(src: &[u8]) -> bool {
+    // A misplaced directive is normally trivia. Interpolation holes can still contain an if token.
+    let interpolated = || src.windows(2).any(|bytes| bytes == b"$\"") || src.windows(3).any(|bytes| bytes == b"$@\"");
     src.windows(2).enumerate().any(|(i, word)| word == b"if" &&
-        (i == 0 || !word_char(src[i - 1])) && (i + 2 == src.len() || !word_char(src[i + 2]))) ||
-        (src.contains(&b'(') && style::has_list_break(src))
+        (i == 0 || !word_char(src[i - 1])) && (i + 2 == src.len() || !word_char(src[i + 2]))
+        && (i == 0 || src[i - 1] != b'#' || interpolated()))
 }

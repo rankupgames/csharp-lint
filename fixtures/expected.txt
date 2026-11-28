@@ -30,6 +30,8 @@ fixtures/cases/Assertions.cs(154,10): warning RUG1001: test 'BaseHelper' has no 
 fixtures/cases/Assertions.cs(156,10): warning RUG1001: test 'ExplicitBaseHelper' has no assertion
 fixtures/cases/Bom.cs(4,10): warning RUG1001: test 'Missing' has no assertion
 fixtures/cases/Bom.cs(4,23): warning RUG1003: test 'Missing' waits on a fixed delay; await a condition
+fixtures/cases/ContextualAsync.cs(5,9): warning RUG0015: use a guard clause to reduce nesting
+fixtures/cases/ContextualAsync.cs(14,15): warning RUG1003: test 'AwaitStillWorks' waits on a fixed delay; await a condition
 fixtures/cases/Crlf.cs(4,10): warning RUG1001: test 'Missing' has no assertion
 fixtures/cases/Crlf.cs(4,22): warning RUG1003: test 'Missing' waits on a fixed delay; await a condition
 fixtures/cases/Crlf.cs(5,37): warning RUG0013: if nesting depth 3 exceeds 2; return early
@@ -52,8 +54,24 @@ fixtures/cases/Delays.cs(45,24): warning RUG1003: test 'Fixed' waits on a fixed 
 fixtures/cases/Delays.cs(48,10): warning RUG1001: test 'Arrow' has no assertion
 fixtures/cases/Delays.cs(48,21): warning RUG1003: test 'Arrow' waits on a fixed delay; await a condition
 fixtures/cases/Delays.cs(50,23): warning RUG1003: test 'Expected' waits on a fixed delay; await a condition
+fixtures/cases/IncompleteBraces.cs(4,10): warning RUG1001: test 'WaitsAtEndOfFile' has no assertion
+fixtures/cases/IncompleteBraces.cs(6,9): warning RUG1003: test 'WaitsAtEndOfFile' waits on a fixed delay; await a condition
+fixtures/cases/LegacyUnionIdentifier.cs(4,18): warning RUG1001: test 'Creates' has no assertion
+fixtures/cases/LegacyUnionIdentifier.cs(4,30): warning RUG1003: test 'Creates' waits on a fixed delay; await a condition
 fixtures/cases/LineBreaks.cs(4,17): warning RUG1001: test 'Separator' has no assertion
 fixtures/cases/LineBreaks.cs(5,17): warning RUG1001: test 'Return' has no assertion
+fixtures/cases/MissingDelimiters.cs(4,10): warning RUG1001: test 'WaitsWithoutSemicolon' has no assertion
+fixtures/cases/MissingDelimiters.cs(4,36): warning RUG1003: test 'WaitsWithoutSemicolon' waits on a fixed delay; await a condition
+fixtures/cases/MissingDelimiters.cs(9,13): warning RUG0015: use a guard clause to reduce nesting
+fixtures/cases/ModernSyntax.cs(8,17): warning RUG1001: test 'NativeSyntax' has no assertion
+fixtures/cases/ModernSyntax.cs(33,9): warning RUG1003: test 'NativeSyntax' waits on a fixed delay; await a condition
+fixtures/cases/ModernSyntax.cs(39,28): warning RUG0016: keep this list on one line (120 columns)
+fixtures/cases/ModernSyntax.cs(48,22): warning RUG1001: test 'MissingUnionAssertion' has no assertion
+fixtures/cases/ModernSyntax.cs(48,49): warning RUG1003: test 'MissingUnionAssertion' waits on a fixed delay; await a condition
+fixtures/cases/NamedUnionCases.cs(3,17): warning RUG1001: test 'Missing' has no assertion
+fixtures/cases/NamedUnionCases.cs(3,30): warning RUG1003: test 'Missing' waits on a fixed delay; await a condition
+fixtures/cases/NamedUnionCases.cs(10,21): warning RUG1001: test 'Missing' has no assertion
+fixtures/cases/NamedUnionCases.cs(10,34): warning RUG1003: test 'Missing' waits on a fixed delay; await a condition
 fixtures/cases/Nesting.cs(5,23): warning RUG0013: if nesting depth 3 exceeds 2; return early
 fixtures/cases/Nesting.cs(6,23): warning RUG0013: if nesting depth 3 exceeds 2; return early
 fixtures/cases/Nesting.cs(6,30): warning RUG0013: if nesting depth 4 exceeds 2; return early
@@ -70,6 +88,7 @@ fixtures/cases/Parity.cs(19,9): warning RUG1003: test 'Raw' waits on a fixed del
 fixtures/cases/Parity.cs(24,17): warning RUG1001: test 'Recovered' has no assertion
 fixtures/cases/Parity.cs(39,17): warning RUG1001: test 'NewSyntax' has no assertion
 fixtures/cases/Parity.cs(42,9): warning RUG1003: test 'NewSyntax' waits on a fixed delay; await a condition
+fixtures/cases/Path With Spaces.cs(4,10): warning RUG1001: test 'MissingAssertion' has no assertion
 fixtures/cases/Preprocessor.cs(7,10): warning RUG1001: test 'Active' has no assertion
 fixtures/cases/Preprocessor.cs(14,9): warning RUG1003: test 'Active' waits on a fixed delay; await a condition
 fixtures/cases/Preprocessor.cs(22,35): warning RUG1003: test 'ElifActive' waits on a fixed delay; await a condition
@@ -90,6 +109,8 @@ fixtures/cases/Style.cs(84,12): warning RUG0016: keep this list on one line (120
 fixtures/cases/Style.cs(86,12): warning RUG0016: keep this list on one line (120 columns)
 fixtures/cases/Style.cs(88,12): warning RUG0016: keep this list on one line (120 columns)
 fixtures/cases/Style.cs(109,9): warning RUG0015: use a guard clause to reduce nesting
+fixtures/cases/TemplateIdentifiers.cs(6,14): warning RUG1001: test 'Missing' has no assertion
+fixtures/cases/TemplateIdentifiers.cs(6,27): warning RUG1003: test 'Missing' waits on a fixed delay; await a condition
 fixtures/cases/TestPolicy.cs(6,17): warning RUG1001: test 'QualifiedCall' has no assertion
 fixtures/cases/TestPolicy.cs(9,17): warning RUG1001: test 'BareNameCall' has no assertion
 fixtures/cases/TestPolicy.cs(12,17): warning RUG1001: test 'GenericCall' has no assertion
@@ -108,4 +129,8 @@ fixtures/cases/TestPolicy.cs(59,17): warning RUG1001: test 'TrailingComment' has
 fixtures/cases/Unicode.cs(5,10): warning RUG1001: test 'Missing' has no assertion
 fixtures/cases/Unicode.cs(5,39): warning RUG1003: test 'Missing' waits on a fixed delay; await a condition
 fixtures/cases/Unicode.cs(6,55): warning RUG0013: if nesting depth 3 exceeds 2; return early
+fixtures/cases/UnionLambda.cs(10,17): warning RUG1001: test 'MissingAfterLambda' has no assertion
+fixtures/cases/UnionLambda.cs(10,41): warning RUG1003: test 'MissingAfterLambda' waits on a fixed delay; await a condition
+fixtures/cases/UnityTests.cs(4,43): warning RUG1001: test 'MissingAssertion' has no assertion
+fixtures/cases/UnityTests.cs(9,9): warning RUG1003: test 'FixedDelay' waits on a fixed delay; await a condition
 fixtures/cases/WrappedOnly.cs(5,13): warning RUG0016: keep this list on one line (120 columns)

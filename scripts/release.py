@@ -6,10 +6,10 @@ import json
 import os
 from pathlib import Path
 import platform
-import re
 import shlex
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 from urllib.request import urlopen
@@ -59,15 +59,13 @@ def scan(binary, *args, cwd, status=0):
 
 
 def verify_install(scanner, reference, workspace):
+    check(set(scanner.parent.iterdir()) == {scanner}, "The archive must contain only the scanner")
     consumer = workspace / "consumer"
     shutil.copytree(ROOT / "fixtures/cases", consumer / "fixtures/cases")
     expected = (ROOT / "fixtures/expected.txt").read_bytes().replace(b"\r\n", b"\n")
-    for binary, args in ((reference, ("fixtures/cases",)), (scanner, ("--pure",)), (scanner, ())):
+    for binary, args in ((reference, ("fixtures/cases",)), (scanner, ())):
         result = scan(binary, *args, cwd=consumer)
         check(result.stdout == expected, f"{binary.name} {args}: default fixture output differs")
-    check(re.search(rb"[1-9][0-9]* parse errors sent to Roslyn", result.stderr),
-          "Installed CLI did not start the bundled Roslyn fallback")
-
     configured = b"".join(line for line in expected.splitlines(keepends=True)
                           if not any(b"test '" + name + b"' has no assertion" in line
                                      for name in CONFIGURED_TESTS))
@@ -77,21 +75,102 @@ def verify_install(scanner, reference, workspace):
     for source in (consumer / "fixtures/cases").iterdir():
         os.utime(source, (946684800, 946684800))
     scan(scanner, "--cache", cache, cwd=consumer)
-    check(b"0 parse errors sent to Roslyn" in scan(scanner, "--cache", cache, cwd=consumer).stderr,
-          "Default scan did not reuse cache entries")
+    file_count = sum(1 for _ in (consumer / "fixtures/cases").glob("*.cs"))
+    warm = scan(scanner, "--cache", cache, cwd=consumer)
+    check(warm.stdout == expected and f"{file_count} cached".encode() in warm.stderr,
+          "Default scan did not reuse all cache entries")
     settings = consumer / ".rugscan.json"
     shutil.copyfile(ROOT / "fixtures/assertions.json", settings)
-    for binary, args in ((reference, ("fixtures/cases",)), (scanner, ("--pure",)),
-                         (scanner, ("--cache", cache)), (scanner, ("--cache", cache)), (scanner, ())):
+    for binary, args in ((reference, ("fixtures/cases",)), (scanner, ("--cache", cache)), (scanner, ("--cache", cache)), (scanner, ())):
         check(scan(binary, *args, cwd=consumer).stdout == configured,
               f"{binary.name} {args}: configured fixture output differs")
+
+    edited = consumer / "IncompleteMember.cs"
+    original = (consumer / "fixtures/cases/Bom.cs").read_text(encoding="utf-8")
+    check(original.count("Missing() =>") == 1, "Bom.cs changed recovery test anchor")
+    edited.write_text(original.replace("Missing() =>", "Missing( =>"), encoding="utf-8")
+    result = scan(scanner, edited, cwd=consumer)
+    check(result.stdout == scan(reference, edited, cwd=consumer).stdout,
+          "Ambiguous editor recovery differed from Roslyn")
+
+    policy = (consumer / "fixtures/cases/TestPolicy.cs").read_text(encoding="utf-8")
+    member_boundary = "\n\n    [Fact]\n    public void NearbyTest"
+    check(policy.count("}" + member_boundary) == 1, "TestPolicy.cs changed recovery test anchor")
+    for label, source in (
+        ("missing conditional parenthesis", "#if false\n#elif (true\nclass C { [Fact] void Waits() => Thread.Sleep(1); }\n#endif\n"),
+        ("invalid assignment prefix", "class C { void M(bool b) { if (b) { value = @@ (1 + 2); Run(); } } }"),
+        ("missing template type name", "namespace $safeprojectname$ { class $saferootidentifiername$Example "
+         "{ void M(bool b) { if (b) { Run(); Other(); } } } }"),
+        ("markup after guard", "class C { void M(bool b) { if (b) { Run(); Other(); } code</tag>\n } }"),
+        ("missing interior parenthesis", "class C { [Fact] void M() { Thread.Sleep(\n1; Run(); } }"),
+        ("missing attribute parenthesis", "using System;\n[assembly: CLSCompliant(false]\n"
+         "class C { [Fact] void Waits() { Thread.Sleep(1); } }"),
+        ("contextual member at EOF", (consumer / "fixtures/cases/ModernSyntax.cs")
+         .read_text(encoding="utf-8").split("await.Value;", 1)[0] + "await."),
+        ("truncated switch header", "class C { [Fact] void Waits(int candidate) { switch (candidate)"),
+        ("truncated switch label", "class C { [Fact] void M(object value) { switch (value) { case (string Name, int Code)"),
+        ("truncated property pattern", "class C { [Fact] void M(object value) { if (value is (string or Node) { Value."),
+        ("truncated attributed lambda", "class C { [Fact] void M() { var run = static (input, [MaybeNullWhen(false)"),
+        ("truncated field lambda", "class C { Action Handler = () => { if (Ready()) { Run()"),
+        ("truncated verbatim string", 'class C { [Fact] void M() { Use(@"unfinished'),
+        ("truncated raw string", 'class C { [Fact] void M() { Use("""\n        { text'),
+        ("truncated interpolation call", 'class C { void M() { if (a) { Run($"text {nameof(M)'),
+        ("truncated array initializer", "class C { [Fact] async Task M() { (await Get(new[] {"),
+        ("truncated collection expression", "class C { void M() { if (a) { Run([nameof(M)"),
+        ("truncated for header", "class C { [Fact] void M() { for (var i = 0; i < 2;"),
+        ("unclosed verbatim interpolation", 'class C { [Fact] void M() { var s = $@"<doc>\n{body\n</doc>";\nAssert.True(true); } }'),
+        ("verbatim interpolation format", 'class C { [Fact] void M() { Use($@"<doc name=""T:{name"">'
+         '<see cref=""P:Foo.Bar"" /></doc>");\nAssert.True(true); } }'),
+        ("namespace method without type helper", "namespace N; [Fact] void M() => Check(); void Check() => Assert.True(true);"),
+        ("switch missing opening brace", "class C { [Fact] void M(int value) { switch (value) case 0: break; } Thread.Sleep(1); } }"),
+        ("lambda missing opening brace", 'Use((string x) =>\n    return $"{x}";\n});\nclass C { [Fact] void M() => Thread.Sleep(1); }'),
+        ("unclosed argument and method", "class C { [Fact] void M() { Thread.Sleep(1;"),
+        ("missing separator before escaped attribute", "class C { [Xunit@FactAttribute] void M() { Run(); } }"),
+        ("missing inline terminator", 'class C { [Fact] void M() { var text = "😀" Thread.Sleep(100); } }'),
+        ("unclosed method before nested type", "class C { [Fact] void Before() { Run();\n"
+         "void Check() { Assert.True(true); }\nclass Nested { [Fact] void Fails() => Check(); } }"),
+        ("unclosed method before bare member", policy.replace("}" + member_boundary, member_boundary)),
+        ("missing terminator before else", "class C { void M() { if (a) Run() else if (b) { if (c) if (d) Run(); } } }"),
+        ("unclosed condition before nested if", "class C { void M() { if (a if (b) if (c) Run(); } }"),
+        ("unclosed condition before invocation", "class C { void M() { if (a) if (b) if (c Run(); } }"),
+        ("truncated lambda argument", "class C { void Wrap(bool ready) { Use((Action)(() => { if (ready) { Run();"),
+        ("missing terminator before escaped call", "class C { [Fact] void M() {\n"
+         "global::System.Threading.Thread.Sleep()\n@Thread.@Sleep(2);\n} }"),
+        ("unterminated contextual invocation", (consumer / "fixtures/cases/ContextualAsync.cs")
+         .read_text(encoding="utf-8").replace("Invoke(async: true);", "Invoke(async: true)")),
+        ("source-mapped markup", "class C { void M() {\n if (a) if (b) if (c)\n"
+         '#line (1,1)-(1,18) "Flow.cshtml"\n@name <p>Hello!</p>\n#line default\n } }'),
+        ("conditional host type", "#if ACTIVE\nclass Host\n#else\n#error Missing host define\n#endif\n"
+         "{ int field; int Read() => field; class Nested { void M() { if (a) if (b) if (c) Run(); } } }"),
+        ("template and real tests", "using X = $saferootprojectname$.SomeType;\nnamespace N {\n"
+         "class $saferootidentifiername$Example { [Fact] void Hidden() { Thread.Sleep(1); } }\n"
+         "class Real { [Fact] void Visible() { Thread.Sleep(2); } }\n}"),
+    ):
+        edited.write_text(source, encoding="utf-8")
+        result = scan(scanner, edited, cwd=consumer)
+        check(result.stdout == scan(reference, edited, cwd=consumer).stdout,
+              f"{label}: native recovery differed from Roslyn")
+    for source in ('class C { string M() => $"{((Action)(() => { #if (a) { Run(); } }))}"; }',
+                   "class C { void M() { if (a) if (b) if</tag>\n} }"):
+        edited.write_text(source, encoding="utf-8")
+        actual = scan(scanner, edited, cwd=consumer).stdout
+        check(actual and actual == scan(reference, edited, cwd=consumer).stdout,
+              "Malformed syntax suppressed a real if warning")
+    edited.unlink()
 
     check(scan(scanner, "--deny-warnings", status=1, cwd=consumer).stdout == configured,
           "CI mode changed finding output")
     clean = consumer / "Clean.cs"
-    clean.write_text("internal sealed class Clean {}\n", encoding="utf-8")
-    check(not scan(scanner, "--deny-warnings", clean, cwd=consumer).stdout,
-          "Clean scan produced findings")
+    clean.write_text("internal sealed class TestFactory {}\n", encoding="utf-8")
+    clean_result = scan(scanner, "--deny-warnings", clean, cwd=consumer)
+    check(not clean_result.stdout and b"1 skipped" in clean_result.stderr,
+          "A test-like identifier caused a clean file to be parsed")
+    directive_only = consumer / "DirectiveOnly.cs"
+    directive_only.write_text(" \t#if !ACTIVE\n<p>Some text</p>\n#endif\n", encoding="utf-8")
+    skipped_directive = scan(scanner, "--deny-warnings", directive_only, cwd=consumer)
+    check(skipped_directive.stdout == scan(reference, directive_only, cwd=consumer).stdout
+          and b"1 skipped" in skipped_directive.stderr,
+          "A preprocessor directive with no lint candidates required parsing")
     scan(scanner, "missing.cs", cwd=consumer, status=2)
     for invalid in (b"[]", b'{"assertions":null}', b'{"assertions":[42]}',
                     b'{"assertions":["Browser..Equal"]}', b'{"assertions":[],"assertions":[]}',
@@ -103,23 +182,61 @@ def verify_install(scanner, reference, workspace):
     check(scan(scanner, "--cache", cache, cwd=consumer).stdout == expected,
           "Removing configured assertions did not invalidate the cache")
 
-    # Change only the managed payload. A cache hit here would hide a broken fallback.
-    assembly = reference.with_suffix(".dll")
-    original = assembly.read_bytes()
-    try:
-        assembly.write_bytes(b"invalid managed assembly")
-        scan(scanner, "--cache", cache, cwd=consumer, status=2)
-        scan(scanner, cwd=consumer, status=2)
-    finally:
-        assembly.write_bytes(original)
-    check(scan(scanner, "--cache", cache, cwd=consumer).stdout == expected,
-          "Restored fallback did not reproduce the baseline")
     print("Installed CLI passed default and configured fixtures, suppression, exit codes, and cache checks.", flush=True)
+    shutil.copyfile(ROOT / "fixtures/assertions.json", settings)
+    verify_unity(scanner, reference, workspace, consumer)
+
+
+def verify_unity(scanner, reference, workspace, consumer):
+    project = workspace / "unity"
+    assets = project / "Assets"
+    assets.mkdir(parents=True)
+    responses = project / "CompilerResponses"
+    responses.mkdir()
+    editor = assets / "Editor Tests.cs"
+    editor.write_text("#if UNITY_EDITOR\n" + (ROOT / "fixtures/cases/Recovery.cs").read_text() + "#endif\n",
+                      encoding="utf-8")
+    player = assets / "Player.cs"
+    player.write_text(
+        "#undef UNITY_EDITOR\n#if PLAYER_BUILD && !UNITY_EDITOR\n"
+        "class Player { void RecoveredShape() { Assert } [UnityTest] void Missing() {} }\n#endif\n",
+        encoding="utf-8")
+    for path in (editor, player):
+        os.utime(path, (946684800, 946684800))
+    (assets / "Uncompiled.cs").write_text("class Uncompiled { [UnityTest] void Missing() {} }\n", encoding="utf-8")
+    editor_rsp = responses / "Editor.rsp"
+    editor_rsp.write_text('-define:UNITY_EDITOR\n"Assets/Editor Tests.cs"\n', encoding="utf-8-sig")
+    (responses / "Player.rsp").write_text(
+        '-define:UNITY_EDITOR;PLAYER_BUILD\n"/not/a/selected/file.cs"\n"Assets/Player.cs"\n', encoding="utf-8")
+    cache = project / "findings.cache"
+    args = ("--unity-rsp-dir", responses, "--cache", cache, "Assets")
+    expected_editor = scan(reference, "--preprocessor-symbols", "UNITY_EDITOR", editor, cwd=project).stdout
+    expected_player = scan(reference, "--preprocessor-symbols", "UNITY_EDITOR,PLAYER_BUILD", player, cwd=project).stdout
+    check(expected_editor and expected_player, "Unity fixtures must exercise both define sets")
+    first = scan(scanner, *args, cwd=project)
+    check(first.stdout == expected_editor + expected_player, "Unity assembly diagnostics differ from Roslyn")
+    warm = scan(scanner, *args, cwd=project)
+    check(warm.stdout == first.stdout and b"2 cached" in warm.stderr, "Unity cache failed to reuse both files")
+    command(sys.executable, ROOT / "bench/lsp.py", scanner, "--verify", consumer, project,
+            "--reference", reference, timeout=120)
+    scan(scanner, *args, "Pakages", cwd=project, status=2)
+    editor_rsp.write_text('"Assets/Editor Tests.cs"\n', encoding="utf-8")
+    switched = scan(scanner, *args, cwd=project)
+    check(switched.stdout == expected_player and b"1 cached" in switched.stderr,
+          "A Unity define change did not invalidate exactly its assembly's file")
+    player.write_text(player.read_text().replace("void Missing() {}", "void Missing() { Assert.Pass(); }"),
+                      encoding="utf-8")
+    edited = scan(scanner, *args, cwd=project)
+    check(not edited.stdout and b"1 cached" in edited.stderr, "A Unity source edit invalidated the wrong files")
+    editor_rsp.write_text('-define:BAD SYMBOL\n"Assets/Editor Tests.cs"\n', encoding="utf-8")
+    scan(scanner, *args, cwd=project, status=2)
+    editor_rsp.write_text('-define:UNITY_EDITOR\n"Assets/Player.cs"\n', encoding="utf-8")
+    scan(scanner, *args, cwd=project, status=2)
+    print("Unity assembly defines, source selection, and selective cache invalidation passed.", flush=True)
 
 
 def compare(scanner, reference, *args, **options):
-    return command("bash", "bench/compare.sh", shlex.quote(str(reference)), scanner,
-                   "--roslyn", reference, *args, **options)
+    return command("bash", "bench/compare.sh", shlex.quote(str(reference)), scanner, *args, **options)
 
 
 def verify_benchmarks(scanner, reference, workspace, corpus_root):
@@ -127,7 +244,7 @@ def verify_benchmarks(scanner, reference, workspace, corpus_root):
     probe.write_text(
         "#!/usr/bin/env bash\nset -e\n"
         '"$RUG_VERIFY_SCANNER" "$@"\n'
-        """if [[ " $* " == *" --roslyn "* && ${!#} == "$RUG_VERIFY_PROBE" ]]; then\n"""
+        """if [[ ${!#} == "$RUG_VERIFY_PROBE" ]]; then\n"""
         """    echo 'probe.cs(1,1): warning RUG1001: injected mismatch'\nfi\n""",
         encoding="utf-8",
     )
@@ -136,10 +253,10 @@ def verify_benchmarks(scanner, reference, workspace, corpus_root):
     environment = dict(os.environ, RUG_VERIFY_SCANNER=str(scanner), RUG_VERIFY_PROBE=str(corpus))
     result = subprocess.run(
         ["bash", "bench/compare.sh", shlex.quote(str(reference)), probe,
-         "--roslyn", reference, "--runs", "1", corpus],
+         "--runs", "1", corpus],
         cwd=ROOT, env=environment, capture_output=True,
     )
-    check(result.returncode == 1 and b"Hybrid corpus findings differ from Roslyn" in result.stderr,
+    check(result.returncode == 1 and b"Native corpus findings differ from Roslyn" in result.stderr,
           f"Parity gate did not reject the deliberate mismatch:\n{result.stderr.decode(errors='replace')}")
     compare(scanner, reference, "--runs", "1", corpus)
     corpus_root.mkdir(parents=True, exist_ok=True)
@@ -217,7 +334,7 @@ def windows_cross_environment(workspace):
     }
 
 
-def build_archive(dotnet, workspace, rid, target, *, version=None, environment=None):
+def build_archive(workspace, rid, target, *, version=None, environment=None):
     cargo_target = ROOT / "rust/target"
     command("cargo", "build", "--release", "--locked", "--manifest-path", "rust/Cargo.toml",
             "--target", target, "--target-dir", cargo_target, env=environment)
@@ -229,17 +346,20 @@ def build_archive(dotnet, workspace, rid, target, *, version=None, environment=N
     layout = workspace / name
     layout.mkdir()
     shutil.copy2(built, layout)
-    project = "csharp/RugScan.csproj"
-    # The Linux SDK cannot compile Windows ReadyToRun images.
-    ready_to_run = "false" if target == WINDOWS_TARGET else "true"
-    publish = ("-p:RuntimeFrameworkVersion=10.0.15", f"-p:PublishReadyToRun={ready_to_run}")
-    command(dotnet, "restore", project, "--locked-mode", "-p:SelfContained=true", *publish)
-    command(dotnet, "publish", project, "-c", "Release", "-r", rid, "--self-contained", "true",
-            "--no-restore", *publish, "-o", layout / "roslyn")
     archive = workspace / f"{name}.tar.gz"
     with tarfile.open(archive, "w:gz") as bundle:
         bundle.add(layout, arcname=name)
     return archive, version
+
+
+def build_reference(dotnet, workspace):
+    reference = workspace / "reference"
+    project = "reference/roslyn/RugScan.csproj"
+    publish = ("-p:RuntimeFrameworkVersion=10.0.15", "-p:PublishReadyToRun=true")
+    command(dotnet, "restore", project, "--locked-mode", "-p:SelfContained=true", *publish)
+    command(dotnet, "publish", project, "-c", "Release", "-r", RID, "--self-contained", "true",
+            "--no-restore", *publish, "-o", reference)
+    return reference / f"RugScan{SUFFIX}"
 
 
 def main():
@@ -265,7 +385,7 @@ def main():
         workspace = Path(temporary)
         dotnet = dotnet_sdk(workspace)
         command(dotnet, "--version")
-        archive, version = build_archive(dotnet, workspace, RID, target)
+        archive, version = build_archive(workspace, RID, target)
         archives = [archive]
         install = workspace / "install"
         install.mkdir()
@@ -273,11 +393,11 @@ def main():
             bundle.extractall(install, filter="data")
         layout = install / archive.name.removesuffix(".tar.gz")
         scanner = layout / f"rug-scan{SUFFIX}"
-        reference = layout / "roslyn" / f"RugScan{SUFFIX}"
+        reference = build_reference(dotnet, workspace)
         verify_install(scanner, reference, workspace)
         if args.build_windows:
             environment = windows_cross_environment(workspace)
-            windows_archive, _ = build_archive(dotnet, workspace, "win-x64", WINDOWS_TARGET,
+            windows_archive, _ = build_archive(workspace, "win-x64", WINDOWS_TARGET,
                                                version=version, environment=environment)
             archives.append(windows_archive)
         if args.bench:

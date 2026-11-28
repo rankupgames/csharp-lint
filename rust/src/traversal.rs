@@ -7,7 +7,7 @@ use super::{add, identifier, newline_len, style, Config, PendingFinding};
 pub struct Kinds {
     identifier: u16,
     method: u16,
-    types: [u16; 4],
+    types: [u16; 5],
     this_keyword: u16,
     attribute_list: u16,
     attribute: u16,
@@ -16,6 +16,8 @@ pub struct Kinds {
     lambda: u16,
     anonymous: u16,
     local_function: u16,
+    file_namespace: u16,
+    global_statement: u16,
     invocation: u16,
     member: u16,
     qualified: u16,
@@ -39,12 +41,14 @@ impl Kinds {
         let field = |name| language.field_id_for_name(name).expect("C# grammar field");
         Self {
             identifier: kind("identifier"), method: kind("method_declaration"),
-            types: [kind("class_declaration"), kind("struct_declaration"), kind("interface_declaration"), kind("record_declaration")],
+            types: [kind("class_declaration"), kind("struct_declaration"), kind("interface_declaration"),
+                kind("record_declaration"), kind("union_declaration")],
             this_keyword: language.id_for_node_kind("this", false),
             attribute_list: kind("attribute_list"), attribute: kind("attribute"),
             if_statement: kind("if_statement"), lambda: kind("lambda_expression"),
             lists: [kind("argument_list"), kind("parameter_list")],
             anonymous: kind("anonymous_method_expression"), local_function: kind("local_function_statement"),
+            file_namespace: kind("file_scoped_namespace_declaration"), global_statement: kind("global_statement"),
             invocation: kind("invocation_expression"), member: kind("member_access_expression"),
             qualified: kind("qualified_name"), alias: kind("alias_qualified_name"), generic: kind("generic_name"),
             argument: kind("argument"), integer: kind("integer_literal"), real: kind("real_literal"), comment: kind("comment"),
@@ -57,6 +61,7 @@ impl Kinds {
 struct Method<'tree> {
     node: Node<'tree>,
     body: Node<'tree>,
+    end: usize,
     name: Node<'tree>,
     is_test: bool,
     expected_exception: bool,
@@ -75,36 +80,54 @@ enum Scope<'tree> {
     Reset(usize),
 }
 
-pub fn scan(root: Node, src: &[u8], kinds: &Kinds, config: &Config) -> Vec<PendingFinding> {
+pub fn is_test_attribute(name: &[u8]) -> bool {
+    matches!(name.strip_suffix(b"Attribute").unwrap_or(name),
+        b"Fact" | b"Theory" | b"Test" | b"TestCase" | b"TestCaseSource" | b"TestMethod" | b"DataTestMethod" | b"UnityTest")
+}
+
+pub fn scan(root: Node, src: &[u8], source_len: usize, kinds: &Kinds, config: &Config) -> Vec<PendingFinding> {
     let mut findings = Vec::new();
     let mut scopes = Vec::new();
     let mut types = Vec::new();
     let mut depth = 0;
+    let incomplete = root.has_error();
+    let trailing_else_if = super::recovery::trailing_else_if(root, src);
+    let mut file_namespace = false;
     let mut cursor = root.walk();
     loop {
         let node = cursor.node();
-        let kind = node.kind_id();
+        let kind = analysis_kind(node, kinds, file_namespace);
         if node.is_named() {
-            if kinds.types.contains(&kind) {
+            if kind == kinds.file_namespace {
+                file_namespace = true;
+            } else if kinds.types.contains(&kind) {
                 types.push(Type { node, assertions: HashSet::new(), tests: Vec::new() });
             } else if kind == kinds.lambda || kind == kinds.anonymous || kind == kinds.local_function {
                 scopes.push(Scope::Reset(depth));
                 depth = 0;
             } else if kind == kinds.if_statement {
-                if depth + 1 > 2 {
+                if depth + 1 > 2 && (!incomplete || !inside_skipped_member(node, src)) {
                     add(&mut findings, node, "RUG0013", format!("if nesting depth {} exceeds 2; return early", depth + 1));
                 }
                 if node.child_by_field_id(kinds.alternative.get()).is_none() { depth += 1; }
-                if style::can_use_guard_clause(node, src) {
+                if style::can_use_guard_clause(node, src) && trailing_else_if.is_none_or(|branch|
+                    node.parent().and_then(|block| block.parent()) != Some(branch)) {
                     add(&mut findings, node, "RUG0015", "use a guard clause to reduce nesting".to_owned());
                 }
             } else if kinds.lists.contains(&kind) {
-                if style::fits_on_one_line(node, src) {
+                if node.end_byte() <= source_len && style::fits_on_one_line(node, &src[..source_len]) {
                     add(&mut findings, node, "RUG0016", "keep this list on one line (120 columns)".to_owned());
                 }
             } else if kind == kinds.method {
-                if let (Some(body), Some(name)) = (node.child_by_field_id(kinds.body.get()), node.child_by_field_id(kinds.name.get())) {
-                    scopes.push(Scope::Method(Method { node, body, name, is_test: false, expected_exception: false, assertion: false, calls: Vec::new() }));
+                if trailing_else_if == Some(node) {
+                    depth += 1;
+                } else if let (Some(body), Some(name)) = (node.child_by_field_id(kinds.body.get()), node.child_by_field_id(kinds.name.get())) {
+                    let unexpanded = types.last().is_some_and(|scope|
+                        super::recovery::is_unexpanded_class(scope.node, src)
+                            && node.parent().and_then(|parent| parent.parent()) == Some(scope.node));
+                    if !unexpanded {
+                        scopes.push(Scope::Method(Method { node, body, end: body.end_byte(), name, is_test: false, expected_exception: false, assertion: false, calls: Vec::new() }));
+                    }
                 }
             } else if kind == kinds.attribute {
                 if let Some(parent) = node.parent().filter(|parent| parent.kind_id() == kinds.attribute_list) {
@@ -114,18 +137,27 @@ pub fn scan(root: Node, src: &[u8], kinds: &Kinds, config: &Config) -> Vec<Pendi
                         }) {
                             if let Some(name) = node.child_by_field_id(kinds.name.get()).and_then(|name| last_identifier(name, kinds)) {
                                 let name = identifier(name, src);
-                                let name = name.strip_suffix("Attribute").unwrap_or(&name);
-                                method.is_test |= matches!(name, "Fact" | "Theory" | "Test" | "TestCase" | "TestCaseSource" | "TestMethod" | "DataTestMethod");
-                                method.expected_exception |= name == "ExpectedException";
+                                method.is_test |= is_test_attribute(name.as_bytes());
+                                method.expected_exception |= matches!(name.as_ref(), "ExpectedException" | "ExpectedExceptionAttribute");
                             }
                         }
                     }
                 }
             }
-            if kind == kinds.identifier || kind == kinds.invocation {
+            if let Some(block) = incomplete.then(|| super::recovery::block_closed_by_pattern_error(node, src)).flatten() {
+                if let Some(Scope::Method(method)) = scopes.iter_mut().rev().find(|scope|
+                    matches!(scope, Scope::Method(method) if method.body == block)) {
+                    method.end = method.end.min(node.end_byte() - 1);
+                }
+            }
+            let existing_name = kind == kinds.identifier && node.end_byte() <= source_len;
+            let existing_call = kind == kinds.invocation && (node.end_byte() <= source_len
+                || node.child_by_field_id(kinds.function.get()).is_some_and(|name| name.end_byte() <= source_len))
+                && (!incomplete || node.parent().is_none_or(|parent| !super::recovery::has_invalid_lambda_initializer(parent, src)));
+            if existing_name || existing_call {
                 for scope in &mut scopes {
                     let Scope::Method(method) = scope else { continue };
-                    if node.start_byte() < method.body.start_byte() || node.end_byte() > method.body.end_byte() { continue; }
+                    if node.start_byte() < method.body.start_byte() || node.end_byte() > method.end { continue; }
                     if kind == kinds.identifier {
                         if !method.assertion {
                             let token = identifier(node, src);
@@ -149,7 +181,7 @@ pub fn scan(root: Node, src: &[u8], kinds: &Kinds, config: &Config) -> Vec<Pendi
         if kind != kinds.comment && first_named_child(&mut cursor) { continue; }
         loop {
             let node = cursor.node();
-            let kind = node.kind_id();
+            let kind = analysis_kind(node, kinds, file_namespace);
             if node.is_named() {
                 if kind == kinds.if_statement && node.child_by_field_id(kinds.alternative.get()).is_none() {
                     depth -= 1;
@@ -157,7 +189,9 @@ pub fn scan(root: Node, src: &[u8], kinds: &Kinds, config: &Config) -> Vec<Pendi
                     let Some(Scope::Reset(previous)) = scopes.pop() else { unreachable!("function scope") };
                     depth = previous;
                 } else if kind == kinds.method {
-                    if matches!(scopes.last(), Some(Scope::Method(method)) if method.node == node) {
+                    if trailing_else_if == Some(node) {
+                        depth -= 1;
+                    } else if matches!(scopes.last(), Some(Scope::Method(method)) if method.node == node) {
                         let Some(Scope::Method(method)) = scopes.pop() else { unreachable!() };
                         let report = method.is_test && !method.expected_exception && !method.assertion
                             && !suppressed(node, src, kinds);
@@ -183,8 +217,37 @@ pub fn scan(root: Node, src: &[u8], kinds: &Kinds, config: &Config) -> Vec<Pendi
     }
 }
 
+fn analysis_kind(node: Node, kinds: &Kinds, file_namespace: bool) -> u16 {
+    let kind = node.kind_id();
+    if kind == kinds.local_function && file_namespace
+        && node.parent().is_some_and(|parent| parent.kind_id() == kinds.global_statement)
+    {
+        // Roslyn keeps these as namespace members even though C# does not allow them.
+        kinds.method
+    } else {
+        kind
+    }
+}
+
+fn inside_skipped_member(node: Node, src: &[u8]) -> bool {
+    let is_else = |member: Node| member.kind() == "method_declaration"
+        && member.child_by_field_name("returns").is_some_and(|keyword| &src[keyword.byte_range()] == b"else");
+    std::iter::successors(node.parent(), Node::parent)
+        .take_while(|parent| !matches!(parent.kind(), "method_declaration" | "local_function_statement"
+            | "lambda_expression" | "anonymous_method_expression"))
+        .any(|parent| parent.kind() == "constructor_declaration"
+            && parent.child_by_field_name("name").is_some_and(|name| &src[name.byte_range()] == b"if")
+            && parent.next_named_sibling().is_some_and(is_else)
+            // An orphaned else can follow the brace that prematurely closed the actual method.
+            && parent.prev_named_sibling().filter(|member| is_else(*member)).is_some_and(|orphan|
+                orphan.prev_named_sibling().filter(|method| method.kind() == "method_declaration")
+                    .and_then(|method| method.child_by_field_name("body"))
+                    .is_some_and(|body| body.kind() == "block" && body.end_position().row == orphan.start_position().row)))
+}
+
 fn suppressed(node: Node, src: &[u8], kinds: &Kinds) -> bool {
-    let Some(comment) = node.prev_named_sibling().filter(|node| node.kind_id() == kinds.comment) else { return false };
+    let member = node.parent().filter(|parent| parent.kind_id() == kinds.global_statement).unwrap_or(node);
+    let Some(comment) = member.prev_named_sibling().filter(|node| node.kind_id() == kinds.comment) else { return false };
     let prefix = b"// rug-ignore RUG1001:";
     let text = &src[comment.byte_range()];
     if !text.starts_with(prefix) { return false; }

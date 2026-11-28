@@ -1,5 +1,5 @@
 rust/target/
-csharp/bin/
-csharp/obj/
+reference/roslyn/bin/
+reference/roslyn/obj/
 dist/
 .DS_Store

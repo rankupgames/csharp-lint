@@ -5,6 +5,7 @@ use std::ffi::OsStr;
 #[cfg(windows)]
 use std::ffi::OsString;
 use std::fs::{self, File, Metadata, OpenOptions};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, BufReader, BufWriter, Read, Write};
 #[cfg(unix)]
 use std::os::unix::{ffi::OsStrExt, fs::MetadataExt};
@@ -43,6 +44,17 @@ impl Key {
     fn older_than(&self, write_time: i128) -> bool {
         self.mtime < write_time - SECOND
     }
+
+    fn for_scan(metadata: &Metadata, defines: Option<u64>) -> io::Result<Self> {
+        let mut key = Self::new(metadata)?;
+        if let Some(defines) = defines {
+            // Preserve the cache layout while tying this file's findings to its compiler defines.
+            let mut hash = DefaultHasher::new();
+            (key.identity, defines).hash(&mut hash);
+            key.identity = hash.finish();
+        }
+        Ok(key)
+    }
 }
 
 struct Entry {
@@ -59,10 +71,6 @@ pub struct Cache {
 
 pub fn same_metadata(before: &Metadata, after: &Metadata) -> io::Result<bool> {
     Ok(Key::new(before)? == Key::new(after)?)
-}
-
-pub fn metadata_id(metadata: &Metadata) -> io::Result<String> {
-    Ok(format!("{:?}", Key::new(metadata)?))
 }
 
 impl Cache {
@@ -117,14 +125,14 @@ impl Cache {
         if saved_build == build_id { Ok(cache) } else { Ok(empty) }
     }
 
-    pub fn lookup(&self, path: &Path, metadata: &Metadata) -> io::Result<Option<&[Finding]>> {
-        let key = Key::new(metadata)?;
+    pub fn lookup(&self, path: &Path, metadata: &Metadata, defines: Option<u64>) -> io::Result<Option<&[Finding]>> {
+        let key = Key::for_scan(metadata, defines)?;
         Ok(self.entries.get(path).filter(|entry| entry.key == key && entry.key.older_than(self.write_time))
             .map(|entry| entry.findings.as_slice()))
     }
 
-    pub fn insert(&mut self, path: &Path, metadata: &Metadata, findings: Vec<Finding>) -> io::Result<()> {
-        self.entries.insert(path.to_owned(), Entry { key: Key::new(metadata)?, findings, fresh: true });
+    pub fn insert(&mut self, path: &Path, metadata: &Metadata, defines: Option<u64>, findings: Vec<Finding>) -> io::Result<()> {
+        self.entries.insert(path.to_owned(), Entry { key: Key::for_scan(metadata, defines)?, findings, fresh: true });
         self.dirty = true;
         Ok(())
     }

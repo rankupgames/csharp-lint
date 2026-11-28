@@ -46,7 +46,15 @@ internal static class Program
 
     private static int Run(string[] args)
     {
+        var parseOptions = CSharpParseOptions.Default;
+        if (args.Length >= 2 && args[0] == "--preprocessor-symbols")
+        {
+            parseOptions = parseOptions.WithPreprocessorSymbols(args[1].Split(','));
+            args = args[2..];
+        }
         AssertionConfig config;
+        if (args.Length == 1 && args[0] == "--buffer-stdin")
+            return ScanBuffers(parseOptions);
         if (args.Length == 1 && args[0] is "-" or "--configured-stdin")
         {
             using var input = new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false, true), false);
@@ -99,16 +107,46 @@ internal static class Program
                 return;
             }
             var path = Path.GetRelativePath(root, file).Replace(Path.DirectorySeparatorChar, '/');
-            foreach (var finding in Scan(path, source, config))
+            foreach (var finding in Scan(path, source, config, parseOptions))
                 findings.Add(finding);
         });
-        var sorted = findings.OrderBy(f => f.Path, Comparer<string>.Create(ByteOrder))
-            .ThenBy(f => f.Line).ThenBy(f => f.Col).ThenBy(f => f.Rule, StringComparer.Ordinal);
-        foreach (var f in sorted)
-            Console.Write($"{f.Path}({f.Line},{f.Col}): warning {f.Rule}: {f.Message}\n");
+        WriteFindings(findings);
         Console.Error.WriteLine($"{files.Length} files, {findings.Count} findings, {skipped} skipped, {timer.ElapsedMilliseconds} ms");
         return 0;
     }
+
+    private static void WriteFindings(IEnumerable<Finding> findings)
+    {
+        foreach (var finding in SortFindings(findings))
+            Console.Write($"{FormatFinding(finding)}\n");
+    }
+
+    private static IOrderedEnumerable<Finding> SortFindings(IEnumerable<Finding> findings) =>
+        findings.OrderBy(f => f.Path, Comparer<string>.Create(ByteOrder))
+            .ThenBy(f => f.Line).ThenBy(f => f.Col).ThenBy(f => f.Rule, StringComparer.Ordinal);
+
+    private static string FormatFinding(Finding finding) =>
+        $"{finding.Path}({finding.Line},{finding.Col}): warning {finding.Rule}: {finding.Message}";
+
+    private static int ScanBuffers(CSharpParseOptions parseOptions)
+    {
+        using var input = new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false, true), false);
+        while (input.ReadLine() is { } line)
+        {
+            var request = JsonSerializer.Deserialize<BufferRequest>(line)
+                ?? throw new InvalidDataException("missing buffer request");
+            var config = AssertionConfig.Parse(request.config.GetRawText());
+            var source = request.source;
+            var rows = MayHaveFindings(source)
+                ? SortFindings(Scan("-", source, config, parseOptions.WithPreprocessorSymbols(request.defines)))
+                    .Select(FormatFinding)
+                : Enumerable.Empty<string>();
+            Console.WriteLine(JsonSerializer.Serialize(rows));
+        }
+        return 0;
+    }
+
+    private sealed record BufferRequest(JsonElement config, string source, string[] defines);
 
     private static int ByteOrder(string? left, string? right) =>
         Encoding.UTF8.GetBytes(left!).AsSpan().SequenceCompareTo(Encoding.UTF8.GetBytes(right!));
@@ -164,10 +202,24 @@ internal static class Program
     private static bool WordChar(char value) =>
         value is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9' or '_';
 
-    private static List<Finding> Scan(string path, string source, AssertionConfig config)
+    private static List<Finding> Scan(string path, string source, AssertionConfig config, CSharpParseOptions parseOptions)
     {
-        var tree = CSharpSyntaxTree.ParseText(source);
+        var tree = CSharpSyntaxTree.ParseText(source, parseOptions);
         var root = tree.GetRoot();
+        if (root.ContainsDiagnostics && source.Contains("union", StringComparison.Ordinal) &&
+            root.GetDiagnostics().Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error))
+        {
+            var preview = CSharpSyntaxTree.ParseText(source, parseOptions.WithLanguageVersion(LanguageVersion.Preview));
+            var previewRoot = preview.GetRoot();
+            if (previewRoot.DescendantNodes().OfType<TypeDeclarationSyntax>().Any(declaration =>
+                declaration.Keyword.Text == "union" &&
+                declaration.ParameterList?.Parameters.Any(parameter => parameter.Identifier.RawKind == 0 ||
+                    parameter.Identifier.IsMissing) == true))
+            {
+                tree = preview;
+                root = previewRoot;
+            }
+        }
         var findings = new List<Finding>();
         void Report(int position, string rule, string message)
         {
@@ -314,7 +366,7 @@ internal static class Program
     }
 
     private static bool IsTest(string name) => name is
-        "Fact" or "Theory" or "Test" or "TestCase" or "TestCaseSource" or "TestMethod" or "DataTestMethod";
+        "Fact" or "Theory" or "Test" or "TestCase" or "TestCaseSource" or "TestMethod" or "DataTestMethod" or "UnityTest";
 
     private static bool IsAssertion(string name) => name.EndsWith("Assert", StringComparison.Ordinal) ||
         name.StartsWith("Should", StringComparison.Ordinal) || name.StartsWith("Verify", StringComparison.Ordinal) ||
