@@ -363,7 +363,7 @@ def build_archive(workspace, rid, target, *, version=None, environment=None):
 def build_reference(dotnet, workspace):
     reference = workspace / "reference"
     project = "reference/roslyn/RugScan.csproj"
-    publish = ("-p:RuntimeFrameworkVersion=10.0.15", "-p:PublishReadyToRun=true")
+    publish = ("--disable-build-servers", "-p:RuntimeFrameworkVersion=10.0.15", "-p:PublishReadyToRun=true")
     command(dotnet, "restore", project, "--locked-mode", "-p:SelfContained=true", *publish)
     command(dotnet, "publish", project, "-c", "Release", "-r", RID, "--self-contained", "true",
             "--no-restore", *publish, "-o", reference)
