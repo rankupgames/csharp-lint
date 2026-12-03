@@ -85,7 +85,7 @@ pub fn is_test_attribute(name: &[u8]) -> bool {
         b"Fact" | b"Theory" | b"Test" | b"TestCase" | b"TestCaseSource" | b"TestMethod" | b"DataTestMethod" | b"UnityTest")
 }
 
-pub fn scan(root: Node, src: &[u8], source_len: usize, kinds: &Kinds, config: &Config) -> Vec<PendingFinding> {
+pub fn scan(root: Node, src: &[u8], source_len: usize, kinds: &Kinds, config: &Config, show_suppressed: bool) -> Vec<PendingFinding> {
     let mut findings = Vec::new();
     let mut scopes = Vec::new();
     let mut types = Vec::new();
@@ -193,20 +193,19 @@ pub fn scan(root: Node, src: &[u8], source_len: usize, kinds: &Kinds, config: &C
                         depth -= 1;
                     } else if matches!(scopes.last(), Some(Scope::Method(method)) if method.node == node) {
                         let Some(Scope::Method(method)) = scopes.pop() else { unreachable!() };
-                        let report = method.is_test && !method.expected_exception && !method.assertion
-                            && !suppressed(node, src, kinds);
+                        let report = method.is_test && !method.expected_exception && !method.assertion;
                         if let Some(scope) = types.last_mut().filter(|scope| method.node.parent().and_then(|parent| parent.parent()) == Some(scope.node)) {
                             if method.assertion { scope.assertions.insert(identifier(method.name, src)); }
                             else if report { scope.tests.push(method); }
                         } else if report {
-                            add(&mut findings, method.name, "RUG1001", format!("test '{}' has no assertion", identifier(method.name, src)));
+                            report_assertion(&mut findings, &method, src, kinds, show_suppressed);
                         }
                     }
                 } else if kinds.types.contains(&kind) {
                     let scope = types.pop().expect("type scope");
                     for method in scope.tests {
                         if !method.calls.iter().any(|name| scope.assertions.contains(&identifier(*name, src))) {
-                            add(&mut findings, method.name, "RUG1001", format!("test '{}' has no assertion", identifier(method.name, src)));
+                            report_assertion(&mut findings, &method, src, kinds, show_suppressed);
                         }
                     }
                 }
@@ -245,27 +244,39 @@ fn inside_skipped_member(node: Node, src: &[u8]) -> bool {
                     .is_some_and(|body| body.kind() == "block" && body.end_position().row == orphan.start_position().row)))
 }
 
-fn suppressed(node: Node, src: &[u8], kinds: &Kinds) -> bool {
+fn report_assertion(findings: &mut Vec<PendingFinding>, method: &Method<'_>, src: &[u8], kinds: &Kinds, show_suppressed: bool) {
+    let reason = suppression_reason(method.node, src, kinds);
+    if reason.is_none() || show_suppressed {
+        findings.push(PendingFinding {
+            byte_offset: method.name.start_byte(),
+            rule: "RUG1001",
+            message: format!("test '{}' has no assertion", identifier(method.name, src)),
+            suppression: reason.map(|reason| reason.trim().to_owned()),
+        });
+    }
+}
+
+fn suppression_reason<'a>(node: Node, src: &'a [u8], kinds: &Kinds) -> Option<std::borrow::Cow<'a, str>> {
     let member = node.parent().filter(|parent| parent.kind_id() == kinds.global_statement).unwrap_or(node);
-    let Some(comment) = member.prev_named_sibling().filter(|node| node.kind_id() == kinds.comment) else { return false };
+    let comment = member.prev_named_sibling().filter(|node| node.kind_id() == kinds.comment)?;
     let prefix = b"// rug-ignore RUG1001:";
     let text = &src[comment.byte_range()];
-    if !text.starts_with(prefix) { return false; }
+    if !text.starts_with(prefix) { return None; }
     let mut start = comment.start_byte();
     let mut end = comment.end_byte();
     // Tree-sitter line comments can include the carriage return in CRLF.
     if text.ends_with(b"\r") { end -= 1; }
     let gap = &src[end..node.start_byte()];
     let reason_start = comment.start_byte() + prefix.len();
-    if (reason_start..end).any(|offset| newline_len(src, offset) != 0)
-        || String::from_utf8_lossy(&src[reason_start..end]).trim().is_empty() {
-        return false;
+    let reason = String::from_utf8_lossy(&src[reason_start..end]);
+    if (reason_start..end).any(|offset| newline_len(src, offset) != 0) || reason.trim().is_empty() {
+        return None;
     }
     while start > 0 && matches!(src[start - 1], b' ' | b'\t') { start -= 1; }
     let standalone = start == 0 || (start.saturating_sub(3)..start)
         .any(|offset| newline_len(src, offset) == start - offset);
     let newline = if gap.is_empty() { 0 } else { newline_len(gap, 0) };
-    standalone && newline != 0 && gap[newline..].iter().all(|byte| matches!(byte, b' ' | b'\t'))
+    (standalone && newline != 0 && gap[newline..].iter().all(|byte| matches!(byte, b' ' | b'\t'))).then_some(reason)
 }
 
 fn configured_assertion(node: Node, src: &[u8], kinds: &Kinds, config: &Config) -> bool {

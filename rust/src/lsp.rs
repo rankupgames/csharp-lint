@@ -85,7 +85,7 @@ enum State {
 
 pub fn run(config: &Config, unity_dir: Option<&Path>) -> io::Result<bool> {
     let cwd = std::env::current_dir()?;
-    let sources = unity_dir.map(|dir| unity::load(dir, &cwd, std::slice::from_ref(&cwd))).transpose()?;
+    let sources = unity_dir.map(|dir| unity::load(dir, &cwd, std::slice::from_ref(&cwd), false)).transpose()?;
     let syntax = Syntax::new();
     let mut parsers = syntax.parsers();
     let mut documents: HashMap<String, Document> = HashMap::new();
@@ -185,7 +185,7 @@ pub fn run(config: &Config, unity_dir: Option<&Path>) -> io::Result<bool> {
                 Some((Some(tree), recovery))
             }).unwrap_or_default();
             let tree = parsers.primary.parse(parsed.as_ref(), edited.as_ref()).ok_or_else(|| io::Error::other("parse failed"))?;
-            let findings = analyze(&mut parsers, &tree, &parsed, source, &syntax, config, Some(&mut recovery_tree));
+            let findings = analyze(&mut parsers, &tree, &parsed, source, &syntax, config, Some(&mut recovery_tree), false);
             let preprocessed = match parsed {
                 Cow::Owned(bytes) => Some(bytes),
                 Cow::Borrowed(_) => None,

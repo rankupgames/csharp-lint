@@ -1,7 +1,9 @@
 mod cache;
 mod config;
 mod lsp;
+mod project;
 mod recovery;
+mod report;
 mod style;
 mod traversal;
 mod unity;
@@ -25,19 +27,21 @@ struct Finding {
     col: usize,
     rule: &'static str,
     message: String,
+    suppression: Option<String>,
 }
 
 struct PendingFinding {
     byte_offset: usize,
     rule: &'static str,
     message: String,
+    suppression: Option<String>,
 }
 
 const BUILD_ID: &str = concat!(
     env!("CARGO_PKG_VERSION"), ":syntax-10:", env!("RUG_GRAMMAR_BUILD_ID"),
 );
 const RULES: [&str; 5] = ["RUG0013", "RUG1001", "RUG1003", "RUG0015", "RUG0016"];
-const HELP: &str = "Usage: rug-scan [--config FILE] [--deny-warnings] [--cache FILE] [--unity-rsp-dir DIR] [PATH ...]\n       rug-scan --lsp [--config FILE] [--unity-rsp-dir DIR]";
+const HELP: &str = "Usage: rug-scan [REPORT OPTIONS] [--config FILE] [--cache FILE] [--unity-rsp-dir DIR] [PATH ...]\n       rug-scan --project FILE.csproj [--framework TFM] [BUILD OPTIONS] [REPORT OPTIONS]\n       rug-scan --solution FILE.sln|FILE.slnx [BUILD OPTIONS] [REPORT OPTIONS]\n       rug-scan --lsp [--config FILE] [--unity-rsp-dir DIR]\nReport options: --format text|json|sarif --deny-warnings --baseline FILE --show-suppressed\nBuild options: --configuration NAME --platform NAME --no-cache --clear-cache";
 
 fn main() {
     let start = Instant::now();
@@ -46,8 +50,12 @@ fn main() {
         let mut cache_path = None;
         let mut config_path = None;
         let mut unity_dir = None;
+        let mut format = None;
         let mut deny_warnings = false;
+        let mut baseline_path = None;
+        let mut show_suppressed = false;
         let mut server = false;
+        let mut project = project::Options::default();
         let mut args = std::env::args_os().skip(1);
         while let Some(arg) = args.next() {
             if arg == "--help" || arg == "-h" {
@@ -61,6 +69,20 @@ fn main() {
                 break;
             } else if arg == "--deny-warnings" {
                 deny_warnings = true;
+            } else if arg == "--show-suppressed" {
+                show_suppressed = true;
+            } else if arg == "--baseline" {
+                if baseline_path.is_some() {
+                    return Err(io::Error::new(io::ErrorKind::InvalidInput, "duplicate --baseline"));
+                }
+                baseline_path = Some(PathBuf::from(args.next()
+                    .filter(|arg| !arg.is_empty() && !arg.to_string_lossy().starts_with("--"))
+                    .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "--baseline requires a file"))?));
+            } else if arg == "--format" {
+                if format.is_some() {
+                    return Err(io::Error::new(io::ErrorKind::InvalidInput, "duplicate --format"));
+                }
+                format = Some(report::Format::parse(args.next().as_deref())?);
             } else if arg == "--lsp" {
                 server = true;
             } else if arg == "--pure" {
@@ -74,19 +96,34 @@ fn main() {
             } else if arg == "--unity-rsp-dir" {
                 if unity_dir.is_some() { return Err(io::Error::new(io::ErrorKind::InvalidInput, "duplicate --unity-rsp-dir")); }
                 unity_dir = Some(PathBuf::from(args.next().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "--unity-rsp-dir requires a directory"))?));
+            } else if project.read(&arg, &mut args)? {
             } else if arg.to_string_lossy().starts_with("--") {
                 return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("unknown option: {}", arg.to_string_lossy())));
             } else { inputs.push(PathBuf::from(arg)); }
         }
+        if server && (baseline_path.is_some() || show_suppressed) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "--lsp does not accept --baseline or --show-suppressed"));
+        }
+        let report = report::Options::new(format.unwrap_or(report::Format::Text), baseline_path.as_deref(), show_suppressed)?;
+        if let Some(selection) = project.selection()? {
+            if server || !inputs.is_empty() || cache_path.is_some() || config_path.is_some() || unity_dir.is_some() {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput,
+                    "project scans do not accept paths, --lsp, --cache, --config, or --unity-rsp-dir"));
+            }
+            return project::run(selection, &project, &report, deny_warnings, start);
+        }
         let config = Config::load(config_path.as_deref())?;
         if server {
+            if format.is_some() {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "--lsp does not accept --format"));
+            }
             if !inputs.is_empty() || cache_path.is_some() || deny_warnings {
                 return Err(io::Error::new(io::ErrorKind::InvalidInput, "--lsp does not accept paths, --cache, or --deny-warnings"));
             }
             return lsp::run(&config, unity_dir.as_deref());
         }
         if inputs.is_empty() { inputs.push(PathBuf::from(".")); }
-        run(&inputs, cache_path.as_deref(), unity_dir.as_deref(), &config, start)
+        run(&inputs, cache_path.as_deref(), unity_dir.as_deref(), &config, &report, start)
             .map(|count| deny_warnings && count != 0)
     })();
     match result {
@@ -133,14 +170,39 @@ fn make_parser(language: &tree_sitter::Language) -> Parser {
     parser
 }
 
-fn run(inputs: &[PathBuf], cache_path: Option<&Path>, unity_dir: Option<&Path>, config: &Config, start: Instant) -> io::Result<usize> {
+struct FileScan {
+    findings: Vec<Finding>,
+    metadata: Option<fs::Metadata>,
+    cached: bool,
+}
+
+fn run(inputs: &[PathBuf], cache_path: Option<&Path>, unity_dir: Option<&Path>, config: &Config, report: &report::Options, start: Instant) -> io::Result<usize> {
     let cwd = std::env::current_dir()?;
-    let unity_sources = unity_dir.map(|dir| unity::load(dir, &cwd, inputs)).transpose()?;
+    let normalize_paths = cfg!(windows) && report.needs_evidence();
+    // The syntax cache stores only active findings.
+    let cache_path = cache_path.filter(|_| !report.show_suppressed);
+    let mut unity_sources = unity_dir.map(|dir| unity::load(dir, &cwd, inputs, normalize_paths)).transpose()?;
+    if normalize_paths {
+        unity_sources = unity_sources.map(unity::resolve_source_paths).transpose()?;
+    }
     let mut files: Vec<PathBuf> = match &unity_sources {
         Some(sources) => sources.keys().cloned().collect(),
         None => collect_files(inputs, &cwd)?,
     };
-    files.sort_by_cached_key(|path| relative_path(path, &cwd).into_bytes());
+    let report_root = if normalize_paths {
+        if unity_sources.is_none() {
+            for file in &mut files {
+                *file = fs::canonicalize(&*file)?;
+            }
+        }
+        Cow::Owned(fs::canonicalize(&cwd)?)
+    } else {
+        Cow::Borrowed(cwd.as_path())
+    };
+    files.sort_by_cached_key(|path| display_path(path, &report_root).into_bytes());
+    if normalize_paths {
+        files.dedup();
+    }
     let defines_for = |path: &Path| {
         unity_sources.as_ref().and_then(|sources| sources.get(path)).map(|defines| defines.as_ref())
     };
@@ -160,46 +222,56 @@ fn run(inputs: &[PathBuf], cache_path: Option<&Path>, unity_dir: Option<&Path>, 
             |parsers, path| {
                 let defines = defines_for(path);
                 let source_metadata = defines.map(|_| unity::source_metadata(path)).transpose()?;
-                let Some(cache) = cache.as_ref() else { return scan(parsers, path, &syntax, &skipped, config, defines).map(|findings| (findings, None)); };
-                let before = match source_metadata {
-                    Some(metadata) => metadata,
-                    None => fs::metadata(path)?,
+                let before = match (source_metadata, cache.is_some() || report.needs_evidence()) {
+                    (Some(metadata), true) => Some(metadata),
+                    (None, true) => Some(fs::metadata(path)?),
+                    (_, false) => None,
                 };
-                if let Some(findings) = cache.lookup(path, &before, defines.map(|set| set.fingerprint))? {
-                    cached.fetch_add(1, Ordering::Relaxed);
-                    return Ok((findings.to_vec(), None));
+                if let (Some(cache), Some(before)) = (&cache, &before) {
+                    if let Some(findings) = cache.lookup(path, before, defines.map(|set| set.fingerprint))? {
+                        cached.fetch_add(1, Ordering::Relaxed);
+                        return Ok(FileScan { findings: findings.to_vec(), metadata: Some(before.clone()), cached: true });
+                    }
                 }
-                let findings = scan(parsers, path, &syntax, &skipped, config, defines)?;
-                let after = fs::metadata(path)?;
-                if !cache::same_metadata(&before, &after)? { return Err(io::Error::other(format!("file changed during scan: {}", path.display()))); }
-                Ok((findings, Some(after)))
+                let findings = scan(parsers, path, &syntax, &skipped, config, defines, report.show_suppressed)?;
+                if let Some(before) = &before {
+                    check_scan_metadata(path, before)?;
+                }
+                Ok(FileScan { findings, metadata: before, cached: false })
             },
         )
         .collect();
     let scans = scans?;
     if let (Some(cache), Some(path)) = (cache.as_mut(), cache_path) {
-        for (file, (findings, metadata)) in files.iter().zip(&scans) {
-            if let Some(metadata) = metadata {
-                cache.insert(file, metadata, defines_for(file).map(|set| set.fingerprint), findings.clone())?;
+        for (file, scan) in files.iter().zip(&scans).filter(|(_, scan)| !scan.cached) {
+            if let Some(metadata) = &scan.metadata {
+                cache.insert(file, metadata, defines_for(file).map(|set| set.fingerprint), scan.findings.clone())?;
             }
         }
         cache.save(path, &build_id)?;
     }
-    let mut count = 0;
     let mut output = io::BufWriter::new(io::stdout().lock());
-    for (path, (findings, _)) in files.iter().zip(scans) {
-        if findings.is_empty() {
-            continue;
+    let count = if report.needs_evidence() {
+        report::write(&mut output, report, &report_root, &files, &scans)?
+    } else {
+        for (path, scan) in files.iter().zip(&scans).filter(|(_, scan)| !scan.findings.is_empty()) {
+            let relative = display_path(path, &cwd);
+            for f in &scan.findings {
+                writeln!(output, "{relative}({},{}): warning {}: {}", f.line, f.col, f.rule, f.message)?;
+            }
         }
-        count += findings.len();
-        let relative = relative_path(path, &cwd);
-        for f in findings {
-            writeln!(output, "{relative}({},{}): warning {}: {}", f.line, f.col, f.rule, f.message)?;
-        }
-    }
+        scans.iter().map(|scan| scan.findings.len()).sum::<usize>()
+    };
     output.flush()?;
     eprintln!("{} files, {count} findings, {} skipped, {} cached, {} ms", files.len(), skipped.load(Ordering::Relaxed), cached.load(Ordering::Relaxed), start.elapsed().as_millis());
     Ok(count)
+}
+
+fn check_scan_metadata(path: &Path, expected: &fs::Metadata) -> io::Result<()> {
+    if !cache::same_metadata(expected, &fs::metadata(path)?)? {
+        return Err(io::Error::other(format!("file changed during scan: {}", path.display())));
+    }
+    Ok(())
 }
 
 fn absolute_path(path: &Path, cwd: &Path) -> PathBuf {
@@ -215,14 +287,19 @@ fn absolute_path(path: &Path, cwd: &Path) -> PathBuf {
     result
 }
 
-fn relative_path(path: &Path, cwd: &Path) -> String {
+fn display_path(path: &Path, cwd: &Path) -> String {
+    let relative = relative_path(path, cwd);
+    let display = relative.to_string_lossy();
+    if std::path::MAIN_SEPARATOR == '/' {
+        display.into_owned()
+    } else {
+        display.replace(std::path::MAIN_SEPARATOR, "/")
+    }
+}
+
+fn relative_path<'a>(path: &'a Path, cwd: &Path) -> Cow<'a, Path> {
     if let Ok(relative) = path.strip_prefix(cwd) {
-        let display = relative.to_string_lossy();
-        return if std::path::MAIN_SEPARATOR == '/' {
-            display.into_owned()
-        } else {
-            display.replace(std::path::MAIN_SEPARATOR, "/")
-        };
+        return Cow::Borrowed(relative);
     }
     let mut path_parts = path.components().peekable();
     let mut cwd_parts = cwd.components().peekable();
@@ -232,7 +309,7 @@ fn relative_path(path: &Path, cwd: &Path) -> String {
     let mut result = PathBuf::new();
     for _ in cwd_parts { result.push(".."); }
     for part in path_parts { result.push(part.as_os_str()); }
-    result.to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/")
+    Cow::Owned(result)
 }
 
 fn collect_files(inputs: &[PathBuf], cwd: &Path) -> io::Result<Vec<PathBuf>> {
@@ -260,7 +337,7 @@ fn collect_files(inputs: &[PathBuf], cwd: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(files)
 }
 
-fn scan(parsers: &mut Parsers, path: &Path, syntax: &Syntax, skipped: &AtomicUsize, config: &Config, defines: Option<&unity::Defines>) -> io::Result<Vec<Finding>> {
+fn scan(parsers: &mut Parsers, path: &Path, syntax: &Syntax, skipped: &AtomicUsize, config: &Config, defines: Option<&unity::Defines>, show_suppressed: bool) -> io::Result<Vec<Finding>> {
     let bytes = fs::read(path)?;
     if !may_have_findings(&bytes) {
         skipped.fetch_add(1, Ordering::Relaxed);
@@ -269,13 +346,13 @@ fn scan(parsers: &mut Parsers, path: &Path, syntax: &Syntax, skipped: &AtomicUsi
     let src = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes);
     let parsed = preprocess(src, defines);
     let tree = parsers.primary.parse(parsed.as_ref(), None).ok_or_else(|| io::Error::other("parse failed"))?;
-    let findings = analyze(parsers, &tree, parsed.as_ref(), src, syntax, config, None);
+    let findings = analyze(parsers, &tree, parsed.as_ref(), src, syntax, config, None, show_suppressed);
     Ok(cli_findings(src, findings))
 }
 
 fn analyze(
     parsers: &mut Parsers, tree: &Tree, parsed: &[u8], source: &[u8],
-    syntax: &Syntax, config: &Config, recovery_tree: Option<&mut Option<Tree>>,
+    syntax: &Syntax, config: &Config, recovery_tree: Option<&mut Option<Tree>>, show_suppressed: bool,
 ) -> Vec<PendingFinding> {
     let primary = tree.root_node();
     let parse_error = primary.has_error();
@@ -315,7 +392,7 @@ fn analyze(
             |tree| (tree.root_node(), &[][..], &syntax.recovery_kinds)),
     };
     let completed_source = if suffix.is_empty() { Cow::Borrowed(source) } else { Cow::Owned([source, suffix].concat()) };
-    traversal::scan(root, &completed_source, source.len(), kinds, config)
+    traversal::scan(root, &completed_source, source.len(), kinds, config, show_suppressed)
 }
 
 fn cli_findings(source: &[u8], pending: Vec<PendingFinding>) -> Vec<Finding> {
@@ -326,7 +403,7 @@ fn cli_findings(source: &[u8], pending: Vec<PendingFinding>) -> Vec<Finding> {
             let offset = finding.byte_offset;
             let line = starts.partition_point(|&start| start <= offset) - 1;
             let col = String::from_utf8_lossy(&source[starts[line]..offset]).encode_utf16().count() + 1;
-            findings.push(Finding { line: line + 1, col, rule: finding.rule, message: finding.message });
+            findings.push(Finding { line: line + 1, col, rule: finding.rule, message: finding.message, suppression: finding.suppression });
         }
     }
     findings.sort_by(|a, b| (a.line, a.col, a.rule).cmp(&(b.line, b.col, b.rule)));
@@ -339,7 +416,7 @@ fn identifier<'a>(node: Node, src: &'a [u8]) -> Cow<'a, str> {
 }
 
 fn add(findings: &mut Vec<PendingFinding>, node: Node, rule: &'static str, message: String) {
-    findings.push(PendingFinding { byte_offset: node.start_byte(), rule, message });
+    findings.push(PendingFinding { byte_offset: node.start_byte(), rule, message, suppression: None });
 }
 
 fn source_edit(old: &[u8], new: &[u8]) -> Option<InputEdit> {

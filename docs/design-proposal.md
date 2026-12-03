@@ -313,29 +313,18 @@ Do not report the body of a member that contains only the condition, because tha
 
 ## Severity profiles
 
-The package supplies profiles, but normal Roslyn configuration remains the source of truth.
+The [Roslyn profile examples](../analyzers/profiles/) use an explicitly selected `.globalconfig` with `global_level = 10`. A project can override severity per path with `.editorconfig`. The standalone `.rugscan.json` configures assertion recognition for the native scanner.
 
-### `recommended`
+| Profile | Severity |
+| --- | --- |
+| `recommended` | Errors for RUG0002, RUG0003, and RUG0008. Warnings for RUG0001, RUG0005, RUG0007, RUG0009, and RUG0012. |
+| `strict` | Errors for the eight rules enabled by `recommended`. |
+| `audit` | Suggestions for every rule in the analyzer package, including preview rules. |
+| `legacy` | Warning for RUG0001 only, matching the package default. |
 
-- Errors: direct type escape, unsafe cast chains, and empty success after broad failure.
-- Warnings: undocumented reflection, weak owned contracts, and unexplained null suppression.
-- Warnings: deep `if` nesting and unnamed compound decisions (RUG0013, RUG0014).
-- Suggestions: API-shape and named-request guidance.
-- .NET SDK rules that the profile turns on instead of new rules: CA1050 (type outside a namespace) and IDE0130 (namespace does not match the folder). IDE rules need `EnforceCodeStyleInBuild=true` to run in the build.
+Use the proposed version 0.1 core rules in `recommended` and `strict`. Keep the remaining rules in `audit` or enable them explicitly in `.editorconfig` until they pass the precision and performance gates. Use SDK rules CA1050 and IDE0130 for namespace policy. IDE0130 needs `EnforceCodeStyleInBuild=true` to run during the build.
 
-This is the default profile for new use.
-
-### `strict`
-
-All stable rules are warnings or errors. This profile is for repositories that have cleared the initial findings and want a strong gate.
-
-### `audit`
-
-All stable and preview rules are visible, but most are informational. This profile helps a team measure the effect before enforcement.
-
-### `legacy`
-
-Only the highest-confidence rules are active. New diagnostics do not break a large existing build. Teams can ratchet severity by path or project.
+The xUnit project can select the test-gardening configuration at `global_level = 20` to enable RUG1009 over the chosen severity profile. The ratchet requires that rule at warning or error throughout the selected compilation, including any per-path overrides.
 
 ## Architecture
 
@@ -424,7 +413,11 @@ flowchart LR
 | `env create <id>` | One connection string on stdout | Parallel proof runs |
 | `env destroy <id>` | Exit 0, also when the resource is already gone | Parallel proof runs |
 
+Exit 0 means the selected operation completed. A findings command can return diagnostics on success. Use stderr for logs and return a nonzero exit on invalid input, missing tools, or failed operations. A failed environment creation must release any partial allocation it owns. Each adapter must check ownership before destroying an environment.
+
 SARIF is the only findings format, so the tool needs no parser for each tool. Third-party Roslyn analyzers that a project references (Roslynator, Meziantou, xunit.analyzers) run in the same compilation, so they need no connector.
+
+The examples show provider commands. Apply the ownership and cleanup rules before adopting a provider.
 
 ```bash
 #!/usr/bin/env bash
@@ -477,14 +470,28 @@ For Unity, the path is the Unity project root (the folder with `Assets/`). Unity
 
 A hosted branch service, for example pgrun or Neon branching, is one more `env` connector that wraps the provider's CLI or API. The tool selects no provider by default.
 
+#### Local .NET test proof
+
+The xUnit pilot uses `dotnet test` with one explicit project and the SDK selected by the repository. Pass a VSTest filter for a partial batch. Give each run its own working copy, NuGet scratch directory, test temporary directory, and fresh `--results-directory`. Enable the TRX logger with `--logger trx`. Keep compiler findings in SARIF.
+
+Record the test cases required for proof before the run. Set `RunConfiguration.TreatNoTestsAsError` to `true` in the run settings. VSTest can return exit code 0 with zero tests when the filter matches nothing.
+
+Require exit code 0, a readable TRX from the current run, at least one passing test, and zero failures. Require exactly one matching TRX result for every required case, with outcome `Passed`. VSTest can report `NotExecuted` for a skipped case even when the summary counter is zero. Report other skipped cases separately.
+
+Treat a missing runner as a startup error. Reject invalid settings even if a results file exists. Track cancellation separately because `dotnet test` can return exit code 0 after cancellation. Reject canceled runs regardless of their exit code or results.
+
+Collect the selected results before cleanup. On Linux, start the runner in a process group owned by the run. On cancellation, signal that group, then stop any survivors after a bounded grace period. Wait for the runner, test host, and their child processes to exit before removing the run directory. Remove that directory after successful runs and startup or test failures too. Leave concurrent runs running in their own groups and directories. Adapters whose children start independent sessions need their own process supervision.
+
+A Unity adapter needs a selected editor and an isolated project copy, with batch results checked against its XML test counts. A database adapter needs an owned resource identifier, idempotent teardown, and an approved provider. A cross-language findings adapter needs SARIF 2.1 output and an explicit project or path selection.
+
 ## Incremental scanning and cache
 
 Fast scans are a product requirement.
 
 - In the IDE, rely on Roslyn incremental analysis and register the narrowest syntax, operation, or symbol actions for each rule.
-- In the CLI, hash the effective rule configuration, analyzer version, compiler options, references, source content, and generated-source policy.
+- In the CLI, hash the effective rule configuration, analyzer version, compiler options, source content, and generated-source policy. Include the reference assemblies and reference metadata that MSBuild passes to the compiler, including aliases.
 - Cache per-project diagnostics and semantic inputs under an operating-system cache directory by default.
-- Invalidate a project when its inputs or referenced project public surface changes.
+- Invalidate a project when its compiler-visible inputs change. Include internal API changes visible to a friend assembly through `InternalsVisibleTo`.
 - Reuse unchanged project results across scans.
 - Run independent project analysis in parallel with a bounded worker count.
 - Stream findings as projects finish, but sort machine output for deterministic results.
@@ -492,6 +499,16 @@ Fast scans are a product requirement.
 - Never place hidden cache files in a repository unless the user selects a path.
 
 The first implementation should prefer correct invalidation over maximum cache reuse. A stale clean result is worse than a slower scan.
+
+Treat each inner build of a multi-target project as a separate compilation. Track the project, target framework, and evaluated build context with each result. Compare compiler-visible inputs separately for each target so a conditional property change invalidates only the targets it affects.
+
+Capture fresh compiler arguments and resolved inputs for every selected compilation. An up-to-date MSBuild build can skip `CoreCompile` and leave `CscCommandLineArgs` empty, even with `ProvideCommandLineArgs` and `SkipCompilerExecution` enabled. For the pinned SDK, set `NonExistentFile` to a run-owned path that remains absent to force the argument-producing target. Fail the project scan when a target with C# sources has no compiler arguments.
+
+Compare the sorted findings from cold and warm scans with a forced compilation when verifying cache correctness. Include a multi-target fixture where a setting changes findings for only one target. Track MSBuild input evaluation and compiler execution separately in timing measurements.
+
+Include additional-file contents and the generated analyzer configuration in the fingerprint, including compiler-visible item metadata used by source generators. Keep generated declarations in the semantic analysis because they can change findings in handwritten files even when generated files are excluded from diagnostic reporting. Require a fresh scan when a generator depends on environment or other inputs outside the fingerprint.
+
+Hash the analyzer and source-generator binaries by content. Include their resolved dependencies when those dependencies can change generated declarations or diagnostics. A generator rebuild can change findings under the same path, assembly version, and compiler arguments.
 
 ## Suppressions and evidence
 
@@ -511,8 +528,12 @@ Requirements:
 - Baseline entries store a stable fingerprint, rule ID, first-seen version, and reason.
 - A baseline hides only the matching old finding. It does not hide new findings of the same rule.
 - Expiration and owner fields are optional in version 0.1 but the format must allow them.
-- `scan --show-suppressed` explains which policy suppressed each finding.
+- `rug-scan --show-suppressed` reports source and baseline suppressions with their available reasons.
 - Generated code is excluded by default and can be included for audits.
+
+The scanner's [reviewed baseline](../README.md#reviewed-baselines) records the fingerprint version separately from the file schema. Review only unique occurrences with source evidence. The project scan includes the build context in the fingerprint.
+
+RUG1009 fingerprint v2 adds the origin's resolved declaration ID, assembly identity, and bound symbol to the existing test symbol, path, and normalized evidence. This keeps approvals stable across line moves and requires review when the binding changes. Unresolved origins remain new. Rebuild with the updated analyzer and review each finding to migrate a v1 ledger. Keep the original ledger for audit.
 
 The tool must not create a suppression as an automatic fix. A developer or repository owner must state the evidence.
 

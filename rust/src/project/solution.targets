@@ -1,0 +1,22 @@
+<Project>
+  <PropertyGroup Condition="'$(ImportDirectorySolutionTargets)' != 'false'">
+    <_RugScanUserSolutionTargets>$([MSBuild]::GetPathOfFileAbove('Directory.Solution.targets', '$(MSBuildProjectDirectory)'))</_RugScanUserSolutionTargets>
+  </PropertyGroup>
+  <Import Project="$(_RugScanUserSolutionTargets)" Condition="'$(_RugScanUserSolutionTargets)' != ''" />
+  <Target Name="_RugScanSelectSolution" AfterTargets="ValidateSolutionConfiguration">
+    <XmlPeek XmlContent="$(CurrentSolutionConfigurationContents)"
+             Query="/SolutionConfiguration/ProjectConfiguration[@BuildProjectInSolution='True']/@AbsolutePath">
+      <Output TaskParameter="Result" ItemName="_RugScanProjects" />
+    </XmlPeek>
+    <XmlPeek XmlContent="$(CurrentSolutionConfigurationContents)"
+             Query="/SolutionConfiguration/ProjectConfiguration[@BuildProjectInSolution='True']/text()">
+      <Output TaskParameter="Result" ItemName="_RugScanContexts" />
+    </XmlPeek>
+    <WriteLinesToFile File="$(RugScanSelection)/projects" Overwrite="true" Encoding="UTF-8"
+                      Lines="@(_RugScanProjects)" />
+    <WriteLinesToFile File="$(RugScanSelection)/contexts" Overwrite="true" Encoding="UTF-8"
+                      Lines="@(_RugScanContexts)" />
+    <WriteLinesToFile File="$(RugScanSelection)/solution-context.xml" Overwrite="true" Encoding="UTF-8"
+                      Lines="$(CurrentSolutionConfigurationContents)" />
+  </Target>
+</Project>

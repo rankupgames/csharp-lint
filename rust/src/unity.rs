@@ -13,10 +13,21 @@ pub struct Defines {
     pub fingerprint: u64,
 }
 
+struct SourceFilter {
+    path: PathBuf,
+    resolved: Option<PathBuf>,
+    matched: bool,
+}
+
 /// Reads Unity's generated, one-argument-per-line compiler response files.
 /// Source arguments are relative to the compiler's working directory, the Unity project root.
-pub fn load(dir: &Path, root: &Path, inputs: &[PathBuf]) -> io::Result<HashMap<PathBuf, Arc<Defines>>> {
-    let mut inputs: Vec<_> = inputs.iter().map(|path| (absolute_path(path, root), false)).collect();
+pub fn load(dir: &Path, root: &Path, inputs: &[PathBuf], resolve_paths: bool) -> io::Result<HashMap<PathBuf, Arc<Defines>>> {
+    let mut filters = Vec::with_capacity(inputs.len());
+    for input in inputs {
+        let path = absolute_path(input, root);
+        let resolved = resolve_paths.then(|| fs::canonicalize(&path)).transpose()?;
+        filters.push(SourceFilter { path, resolved, matched: false });
+    }
     let mut sources: HashMap<_, Arc<Defines>> = HashMap::new();
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
@@ -53,14 +64,7 @@ pub fn load(dir: &Path, root: &Path, inputs: &[PathBuf]) -> io::Result<HashMap<P
                     Cow::Borrowed(source)
                 };
                 let source_path = absolute_path(Path::new(normalized.as_ref()), root);
-                let mut selected = false;
-                for (input, matched) in &mut inputs {
-                    if source_path.starts_with(input) {
-                        *matched = true;
-                        selected = true;
-                    }
-                }
-                if selected {
+                if select_source(&source_path, &mut filters) {
                     files.push(source_path);
                 }
             }
@@ -72,21 +76,61 @@ pub fn load(dir: &Path, root: &Path, inputs: &[PathBuf]) -> io::Result<HashMap<P
         names.hash(&mut hash);
         let defines = Arc::new(Defines { names, fingerprint: hash.finish() });
         for file in files {
-            match sources.entry(file) {
-                std::collections::hash_map::Entry::Vacant(entry) => {
-                    entry.insert(Arc::clone(&defines));
-                }
-                std::collections::hash_map::Entry::Occupied(entry) if entry.get().names != defines.names => {
-                    return Err(invalid(&path, format!("conflicting defines for {}", entry.key().display())));
-                }
-                _ => {}
-            }
+            insert_source(&mut sources, file, Arc::clone(&defines), &path)?;
         }
     }
-    if let Some((input, _)) = inputs.iter().find(|(_, matched)| !matched) {
-        return Err(invalid(dir, format!("no compiled C# sources match {}", input.display())));
+    if let Some(filter) = filters.iter().find(|filter| !filter.matched) {
+        return Err(invalid(dir, format!("no compiled C# sources match {}", filter.path.display())));
     }
     Ok(sources)
+}
+
+fn select_source(path: &Path, filters: &mut [SourceFilter]) -> bool {
+    let mut resolved = None;
+    let mut selected = false;
+    for filter in filters {
+        if path.starts_with(&filter.path) || filter.resolved.as_ref().is_some_and(|input| {
+            resolved.get_or_insert_with(|| resolve_for_selection(path)).as_ref()
+                .is_some_and(|source| source.starts_with(input))
+        }) {
+            filter.matched = true;
+            selected = true;
+        }
+    }
+    selected
+}
+
+fn resolve_for_selection(path: &Path) -> Option<PathBuf> {
+    // Keep missing descendants of a selected directory in the scan so validation reports them.
+    path.ancestors().find_map(|ancestor| {
+        let resolved = fs::canonicalize(ancestor).ok()?;
+        let rest = path.strip_prefix(ancestor).expect("source ancestor");
+        Some(resolved.join(rest))
+    })
+}
+
+pub fn resolve_source_paths(sources: HashMap<PathBuf, Arc<Defines>>) -> io::Result<HashMap<PathBuf, Arc<Defines>>> {
+    let mut resolved = HashMap::with_capacity(sources.len());
+    for (path, defines) in sources {
+        source_metadata(&path)?;
+        insert_source(&mut resolved, fs::canonicalize(&path)?, defines, &path)?;
+    }
+    Ok(resolved)
+}
+
+fn insert_source(
+    sources: &mut HashMap<PathBuf, Arc<Defines>>, file: PathBuf, defines: Arc<Defines>, origin: &Path,
+) -> io::Result<()> {
+    match sources.entry(file) {
+        std::collections::hash_map::Entry::Vacant(entry) => {
+            entry.insert(defines);
+        }
+        std::collections::hash_map::Entry::Occupied(entry) if entry.get().names != defines.names => {
+            return Err(invalid(origin, format!("conflicting defines for {}", entry.key().display())));
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 pub fn source_metadata(path: &Path) -> io::Result<fs::Metadata> {

@@ -336,10 +336,12 @@ def windows_cross_environment(workspace):
     }
 
 
-def build_archive(workspace, rid, target, *, version=None, environment=None):
-    cargo_target = ROOT / "rust/target"
+def build_archive(workspace, rid, target, analyzer, *, version=None, environment=None):
+    build_environment = dict(os.environ if environment is None else environment,
+                             RUG_SCAN_EMBEDDED_ANALYZER=str(analyzer.resolve()))
+    cargo_target = ROOT / (build_environment.get("CARGO_TARGET_DIR") or "rust/target")
     command("cargo", "build", "--release", "--locked", "--manifest-path", "rust/Cargo.toml",
-            "--target", target, "--target-dir", cargo_target, env=environment)
+            "--target", target, "--target-dir", cargo_target, env=build_environment)
     suffix = ".exe" if rid == "win-x64" else ""
     built = cargo_target / target / "release" / f"rug-scan{suffix}"
     if version is None:
@@ -358,6 +360,15 @@ def build_archive(workspace, rid, target, *, version=None, environment=None):
             with built.open("rb") as binary:
                 bundle.addfile(executable, binary)
     return archive, version
+
+
+def build_analyzer(dotnet, workspace):
+    project = "analyzers/RugScan.Analyzers.csproj"
+    output = workspace / "analyzer"
+    command(dotnet, "restore", project, "--locked-mode", "--disable-build-servers")
+    command(dotnet, "build", project, "-c", "Release", "--no-restore",
+            "--disable-build-servers", "--output", output)
+    return output / "RugScan.Analyzers.dll"
 
 
 def build_reference(dotnet, workspace):
@@ -401,11 +412,12 @@ def main():
             check(checksum == actual, f"Checksum mismatch for {archive.name}")
             version = archive.name.removeprefix("rug-scan-").removesuffix(f"-{RID}.tar.gz")
             print(actual, flush=True)
-        else:
-            command("cargo", "--version")
-            archive, version = build_archive(workspace, RID, target)
         dotnet = dotnet_sdk(workspace)
         command(dotnet, "--version")
+        if not args.verify_archive:
+            command("cargo", "--version")
+            analyzer = build_analyzer(dotnet, workspace)
+            archive, version = build_archive(workspace, RID, target, analyzer)
         archives = [archive]
         install = workspace / "install"
         install.mkdir()
@@ -417,11 +429,18 @@ def main():
               f"Scanner version does not match {archive.name}")
         reference = build_reference(dotnet, workspace)
         verify_install(scanner, reference, workspace)
+        if not args.verify_archive or b"--format " in scan(scanner, "--help", cwd=ROOT).stdout:
+            command(sys.executable, ROOT / "bench/reports.py", scanner)
+        else:
+            print("Structured report checks skipped: this archive does not advertise --format.", flush=True)
+        if b"--project FILE.csproj" in scan(scanner, "--help", cwd=ROOT).stdout:
+            sdk_version = json.loads((ROOT / "global.json").read_text(encoding="utf-8"))["sdk"]["version"]
+            command(sys.executable, ROOT / "bench/projects.py", scanner, dotnet, sdk_version)
         if args.verify_archive:
             return
         if args.build_windows:
             environment = windows_cross_environment(workspace)
-            windows_archive, _ = build_archive(workspace, "win-x64", WINDOWS_TARGET,
+            windows_archive, _ = build_archive(workspace, "win-x64", WINDOWS_TARGET, analyzer,
                                                version=version, environment=environment)
             archives.append(windows_archive)
         if args.bench:

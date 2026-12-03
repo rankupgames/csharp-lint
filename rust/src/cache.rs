@@ -115,7 +115,7 @@ impl Cache {
                 let col = usize::try_from(u64::from_le_bytes(input.array()?)).map_err(|_| invalid("cache column overflow"))?;
                 if line == 0 || col == 0 { return Err(invalid("invalid cache position")); }
                 let rule = *RULES.get(usize::from(input.array::<1>()?[0])).ok_or_else(|| invalid("unknown cache rule"))?;
-                findings.push(Finding { line, col, rule, message: input.text()? });
+                findings.push(Finding { line, col, rule, message: input.text()?, suppression: None });
             }
             if cache.entries.insert(path, Entry { key, findings, fresh: false }).is_some() {
                 return Err(invalid("duplicate cache path"));

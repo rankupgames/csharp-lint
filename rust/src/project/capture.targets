@@ -1,0 +1,24 @@
+<Project>
+  <Import Project="$(RugScanOriginalTargets)"
+          Condition="'$(RugScanOriginalTargets)' != '' And Exists('$(RugScanOriginalTargets)')" />
+  <PropertyGroup Condition="'$(RugScanSolutionContext)' != ''">
+    <CurrentSolutionConfigurationContents>$([System.IO.File]::ReadAllText('$(RugScanSolutionContext)'))</CurrentSolutionConfigurationContents>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(MSBuildProjectFullPath)' == '$(RugScanProject)'">
+    <ProvideCommandLineArgs>true</ProvideCommandLineArgs>
+    <SkipCompilerExecution>true</SkipCompilerExecution>
+    <NonExistentFile>$(RugScanCapture).absent</NonExistentFile>
+  </PropertyGroup>
+  <Target Name="_RugScanCapture" AfterTargets="CoreCompile"
+          Condition="'$(MSBuildProjectFullPath)' == '$(RugScanProject)'">
+    <Error Condition="'@(CscCommandLineArgs)' == ''" Text="RugScan could not capture the C# compiler command line." />
+    <WriteLinesToFile File="$(RugScanCapture)/arguments"
+                      Lines="@(CscCommandLineArgs)" Overwrite="true" Encoding="UTF-8" />
+    <WriteLinesToFile File="$(RugScanCapture)/analyzers"
+                      Lines="@(Analyzer->'%(FullPath)')" Overwrite="true" Encoding="UTF-8" />
+    <WriteLinesToFile File="$(RugScanCapture)/sources"
+                      Lines="@(Compile->'%(FullPath)')" Overwrite="true" Encoding="UTF-8" />
+    <WriteLinesToFile File="$(RugScanCapture)/inputs" Overwrite="true" Encoding="UTF-8"
+                      Lines="@(ReferencePathWithRefAssemblies->'%(FullPath)');@(EditorConfigFiles->'%(FullPath)');@(AdditionalFiles->'%(FullPath)');@(AddModules->'%(FullPath)');@(EmbeddedFiles->'%(FullPath)');@(LinkResource->'%(FullPath)');@(_CoreCompileResourceInputs->'%(FullPath)');@(CompiledLicenseFile->'%(FullPath)');$(AppConfigForCompiler);$(KeyOriginatorFile);$(ApplicationIcon);$(Win32Manifest);$(Win32Resource);$(SourceLink);$(ResolvedCodeAnalysisRuleSet);$(CompilerResponseFile)" />
+  </Target>
+</Project>

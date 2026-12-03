@@ -1,6 +1,6 @@
 # rug-csharp-lint
 
-`rug-scan` reports five C# warnings about nested conditions, wrapped lists, and weak tests. It is one native executable for the command line, CI, and editors. It runs without .NET.
+The native scanner reports five C# warnings about nested conditions, wrapped lists, and weak tests. The command-line and editor syntax scans run without .NET.
 
 | Rule | Warning |
 |---|---|
@@ -60,13 +60,37 @@ Run from the project root. Output paths are relative to the current directory, a
 
 Findings go to stdout as `path(line,col): warning RULE: message`. The summary goes to stderr.
 
+Use `rug-scan --format json` for JSON schema v1 or `rug-scan --format sarif` for SARIF 2.1.0.
+Both formats write a single report to stdout, with findings in the same order as text output.
+Reports include rule help, a source line, a 1-based UTF-16 position, and a fingerprint.
+Structured reports fail if a finding's source path cannot be represented as Unicode.
+The fingerprint uses the relative path, rule, message, trimmed source line, and occurrence among identical findings.
+On Windows, structured reports use the resolved file spelling for source paths and Unity source filters, so path case aliases share the same fingerprint.
+Unrelated line edits preserve a finding's fingerprint. Inserting or removing an identical finding can shift the occurrence numbers. Reports contain source text.
+
 | Exit code | Meaning |
 |---|---|
 | 0 | The scan completed. |
-| 1 | `--deny-warnings` is set and there are findings. |
+| 1 | `--deny-warnings` is set and an active warning or error remains. |
 | 2 | The scan failed. No partial findings are printed. |
 
 Add the cache file to `.gitignore`. The scanner rechecks a file when its metadata or Unity defines change. Changes to the effective configuration or scanner cache version invalidate the cache.
+
+## Project scan preview
+
+Restore the selected project or solution with its .NET SDK before scanning. The preview runs the optional Roslyn rules with the evaluated compiler options and references. Use an archive built from the preview source or install `RugScan.Analyzers` in the selected projects.
+
+```sh
+rug-scan --project src/App/App.csproj --framework net10.0 --format json
+rug-scan --solution App.slnx --configuration Release --platform "Any CPU" --format sarif
+```
+
+Project scans include all target frameworks unless you pass `--framework`. Solution scans accept `.sln` and `.slnx` and honor which projects participate in the selected solution configuration. Roslyn settings come from `.editorconfig` and the project. MSBuild can build project references. The scanner writes its own compiler outputs to temporary storage.
+
+JSON v2 lists build contexts and links each finding to its context. SARIF 2.1 carries the same information. A context identifies the project, configuration, platform, and target framework. The fingerprint includes that context. With `--deny-warnings`, an active Roslyn warning or error returns exit code 1. Build and scan failures return exit code 2.
+Project reports include evidence from source files passed to the compiler. If a mapped location names another document, the report preserves the location and leaves its evidence empty.
+
+The semantic cache uses the per-user cache directory. Use `--no-cache` to bypass it, or `--clear-cache` to discard entries for the selected project or solution before scanning. Compilations with external analyzers or generators bypass the cache because those components can read inputs outside the build graph. The summary on stderr lists cache hits, misses, bypasses, MSBuild time, and Roslyn time.
 
 ## Configuration
 
@@ -89,6 +113,40 @@ For a test that passes by completing without throwing, put the comment directly 
 [Fact]
 public void LoadsEmptyConfiguration() => LoadEmptyConfiguration();
 ```
+
+Roslyn project scans also honor the project's [severity profiles and source policy](analyzers/README.md#severity-profiles). Use `--show-suppressed` to include suppressed findings and their available reasons. For syntax scans this flag reads source directly. Project scans retain Roslyn's suppression evidence in the semantic cache. Diagnostic output from the editor follows its own host's policy.
+
+### Reviewed baselines
+
+Run the scan with `--format json`, then copy each individually reviewed `fingerprint` and `ruleId` into a baseline file. SARIF reports carry the same fingerprint under `partialFingerprints.primaryLocationLineHash`.
+
+```json
+{
+  "schemaVersion": 1,
+  "fingerprintVersion": 1,
+  "entries": [
+    {
+      "fingerprint": "e7a107350fbb428b:1",
+      "ruleId": "RUG1001",
+      "firstSeenVersion": "1.0.0",
+      "reason": "Completion without throwing is the test contract.",
+      "owner": "test maintainers",
+      "expiresOn": "2027-06-30"
+    }
+  ]
+}
+```
+
+```sh
+rug-scan --baseline .rug-baseline.json --deny-warnings src tests
+rug-scan --project tests/App.Tests.csproj --baseline .rug-baseline.json --show-suppressed --format sarif
+```
+
+Run from the same repository root for review and enforcement. A review applies to a unique fingerprint and rule with source evidence. A second occurrence of the same anchor makes both findings active. When multiple occurrences share an anchor, resolve the ambiguity before recording a review. Line moves preserve matches. File moves and changes to the rule, message, evidence, or build context require a fresh review. A finding with an identical anchor that replaces a removed finding can still match version 1.
+
+The review reason and first-seen version are required. The owner and expiry are optional. A review expires at the start of `expiresOn` in UTC. An invalid file, duplicate entry, or unsupported version returns exit code 2. To migrate fingerprints, regenerate the report and review each match before creating a baseline with the new version. Keep the prior file in version history.
+
+With a baseline, reports omit accepted findings by default. `--show-suppressed` includes them as accepted external suppressions with their review metadata. JSON and SARIF mark active results as `new` and accepted baseline results as `unchanged`. Source waivers stay separate. The gate applies to active warnings and errors. Baselines affect scanner reports and exit codes.
 
 ## Rule details
 
@@ -145,17 +203,23 @@ Corpus revisions: dotnet/roslyn `98b902d2`, dotnet/aspnetcore `77e4202b`, abpfra
 
 ## Build and verify
 
+See the [verification guide](docs/verification.md) for the release, editor, project-scan, and consumer checks.
+
 ```sh
 python3 scripts/release.py --bench --build-windows   # Linux: checks, corpus benchmarks, both archives
 python scripts/release.py                            # Windows: checks and the Windows archive
 python scripts/release.py --verify-archive dist/rug-scan-1.0.0-win-x64.tar.gz
 ```
 
-The script builds the scanner, installs the archive in a temporary directory, and compares it with the Roslyn reference in `reference/roslyn`. The checks cover fixtures, malformed-source recovery, Unity, the cache, exit codes, and editor diagnostics. The archives and checksum files go to `dist/`.
+The script builds the scanner, installs the archive in a temporary directory, and compares it with the Roslyn reference in `reference/roslyn`. The checks cover fixtures, malformed-source recovery, Unity, the cache, exit codes, and editor diagnostics. Archive verification also checks JSON and SARIF when the installed scanner advertises `--format`. The archives and checksum files go to `dist/`.
 
 Requirements: Python 3.12 or later, Rust from `rust-toolchain.toml`, and a native C toolchain. Benchmarks also need Git, Bash, and GNU time. The script uses the .NET SDK in `global.json`, or downloads and checks that exact SDK in temporary storage.
 
 To measure editor latency: `python3 bench/lsp.py /path/to/rug-scan fixtures/cases/Style.cs`.
+
+### Roslyn analyzer preview
+
+See the [optional analyzer package](analyzers/README.md) for rule coverage, settings, and local verification.
 
 ### Grammar
 
