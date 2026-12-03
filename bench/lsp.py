@@ -245,7 +245,37 @@ def replay(scanner, reference, root, fixtures):
 def metrics(samples):
     ordered = sorted(samples)
     return {"p50_ms": round(statistics.median(ordered), 3),
-            "p95_ms": round(ordered[math.ceil(len(ordered) * 0.95) - 1], 3)}
+            "p95_ms": round(ordered[math.ceil(len(ordered) * 0.95) - 1], 3),
+            "p99_ms": round(ordered[math.ceil(len(ordered) * 0.99) - 1], 3)}
+
+
+def benchmark_edits(scanner, root, path, prefix, tail, expected, runs, args, *, ranged):
+    line = len(re.findall(r"\r\n|[\r\n]", prefix))
+    text = prefix + tail + "\n"
+    with Client(scanner, root, *args) as client:
+        assert client.open(path, text) == expected
+        edits = []
+        for iteration in range(runs + 10):
+            add = iteration % 2 == 0
+            suffix = "x" if add else ""
+            if ranged:
+                change = {"range": span(line, len(tail), len(tail) + int(not add)), "text": suffix}
+            else:
+                change = {"text": prefix + tail + suffix + "\n"}
+            version = iteration + 2
+            start = time.perf_counter_ns()
+            client.change(path, version, change)
+            assert client.diagnostics(path, version) == expected
+            if iteration >= 10:
+                edits.append((time.perf_counter_ns() - start) / 1e6)
+        client.close(path)
+        result = metrics(edits)
+        status = Path(f"/proc/{client.process.pid}/status")
+        if status.is_file():
+            match = re.search(r"^VmHWM:\s+(\d+) kB$", status.read_text(), re.MULTILINE)
+            if match:
+                result["peak_rss_kib"] = int(match[1])
+        return result
 
 
 def benchmark(scanner, files, runs, args):
@@ -257,33 +287,23 @@ def benchmark(scanner, files, runs, args):
             prefix = source.rstrip("\r\n") + "\n"
             tail = "// rug benchmark"
             text = prefix + tail + "\n"
-            line = prefix.count("\n")
             path.write_bytes(text.encode())
             expected = editor_rows(text, cli(scanner, root, path, *args))
-            edits, starts, saved = [], [], []
+            starts, saved = [], []
             for _ in range(min(10, runs)):
                 start = time.perf_counter_ns()
                 with Client(scanner, root, *args) as client:
                     assert client.open(path, text) == expected
                     starts.append((time.perf_counter_ns() - start) / 1e6)
-            with Client(scanner, root, *args) as client:
-                assert client.open(path, text) == expected
-                for iteration in range(runs + 10):
-                    start = time.perf_counter_ns()
-                    client.change(path, iteration + 2, {"range": span(line, len(tail), len(tail) + iteration % 2),
-                                                        "text": "x" if iteration % 2 == 0 else ""})
-                    assert client.diagnostics(path, iteration + 2) == expected
-                    elapsed = (time.perf_counter_ns() - start) / 1e6
-                    if iteration >= 10:
-                        edits.append(elapsed)
-                client.close(path)
+            ranged_edits = benchmark_edits(scanner, root, path, prefix, tail, expected, runs, args, ranged=True)
+            full_edits = benchmark_edits(scanner, root, path, prefix, tail, expected, runs, args, ranged=False)
             for _ in range(min(10, runs)):
                 start = time.perf_counter_ns()
                 assert editor_rows(text, cli(scanner, root, path, *args)) == expected
                 saved.append((time.perf_counter_ns() - start) / 1e6)
             print(json.dumps({"file": original.name, "bytes": len(text.encode()), "findings": len(expected),
                               "open": metrics(starts), "open_samples": len(starts),
-                              "edits": metrics(edits), "edit_samples": len(edits),
+                              "edits": ranged_edits, "full_edits": full_edits, "edit_samples": runs,
                               "saved_cli": metrics(saved), "saved_samples": len(saved)}), flush=True)
 
 
