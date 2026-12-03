@@ -76,10 +76,12 @@ pub fn repair(parser: &mut Parser, tree: &Tree, source: &[u8], original: &[u8]) 
         .filter(|(tree, _)| template_scopes_supported(tree.root_node(), source));
     let candidates = rewritten.as_ref()
         .map(|(tree, bytes)| (tree, bytes.as_slice()));
+    let mut member_scope_anchors = None;
     for (candidate, bytes) in candidates.into_iter().chain(std::iter::once((tree, source))) {
         let root = candidate.root_node();
         if !root.has_error() { return Ok((candidate.clone(), Vec::new())); }
-        if let Some(recovery) = close_member_scope(parser, candidate, &mut interior) { return Ok(recovery); }
+        let anchors = member_scope_anchors.get_or_insert_with(|| member_scope_offsets(source));
+        if let Some(recovery) = close_member_scope(parser, candidate, anchors, &mut interior) { return Ok(recovery); }
         if has_only_missing_delimiters(root, bytes) { return Ok((candidate.clone(), Vec::new())); }
         if let Some(completed) = complete_at_eof(parser, candidate, bytes) { return Ok(completed); }
         if let Some(completed) = complete_lexical_tail(parser, candidate, bytes) { return Ok(completed); }
@@ -292,12 +294,39 @@ fn can_recover_terminator(node: Node) -> bool {
     }
 }
 
-fn close_member_scope(parser: &mut Parser, tree: &Tree, repairs: &mut InteriorRepairs<'_>) -> Option<(Tree, Vec<u8>)> {
+fn member_scope_offsets(source: &[u8]) -> Vec<usize> {
+    source.iter().enumerate().filter_map(|(offset, byte)| {
+        let tail = &source[offset..];
+        let anchor = match byte {
+            b'p' => tail.starts_with(b"public") || tail.starts_with(b"private") || tail.starts_with(b"protected"),
+            b'i' => tail.starts_with(b"internal"),
+            b'c' => tail.starts_with(b"case"),
+            b'r' => tail.starts_with(b"return"),
+            _ => false,
+        };
+        anchor.then_some(offset)
+    }).collect()
+}
+
+fn close_member_scope(
+    parser: &mut Parser, tree: &Tree, anchors: &[usize], repairs: &mut InteriorRepairs<'_>,
+) -> Option<(Tree, Vec<u8>)> {
     let source = repairs.input.source;
     let mut candidates = Vec::new();
     let mut missing_body = Vec::new();
     let mut empty_types = Vec::new();
-    for node in nodes(tree.root_node()) {
+    for node in walk_nodes(tree.root_node(), |node| {
+        if node.child_count() == 0 { return false; }
+        if node.has_error() { return true; }
+        // Clean descendants can only hide a bare access modifier or a missing switch or lambda body.
+        // A body keyword can sit immediately after the subtree, separated only by whitespace.
+        let start = node.start_byte();
+        let end = node.end_byte();
+        let next = anchors.partition_point(|&offset| offset < start);
+        anchors.get(next).is_some_and(|&offset| {
+            offset < end || source[end..offset].iter().all(u8::is_ascii_whitespace)
+        })
+    }) {
         let nested_type = node.kind() == "local_declaration_statement" && node.has_error()
             && node.next_named_sibling().is_some_and(|block| block.kind() == "block")
             && node.named_child(0).and_then(|declaration| declaration.child_by_field_name("type"))
