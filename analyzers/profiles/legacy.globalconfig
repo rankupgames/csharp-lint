@@ -1,0 +1,17 @@
+is_global = true
+global_level = 10
+
+dotnet_diagnostic.RUG0001.severity = warning
+dotnet_diagnostic.RUG0002.severity = none
+dotnet_diagnostic.RUG0003.severity = none
+dotnet_diagnostic.RUG0004.severity = none
+dotnet_diagnostic.RUG0005.severity = none
+dotnet_diagnostic.RUG0006.severity = none
+dotnet_diagnostic.RUG0007.severity = none
+dotnet_diagnostic.RUG0008.severity = none
+dotnet_diagnostic.RUG0009.severity = none
+dotnet_diagnostic.RUG0010.severity = none
+dotnet_diagnostic.RUG0011.severity = none
+dotnet_diagnostic.RUG0012.severity = none
+dotnet_diagnostic.RUG0014.severity = none
+dotnet_diagnostic.RUG1009.severity = none
