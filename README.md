@@ -19,23 +19,23 @@ Each release has one archive and one checksum file per platform.
 | Linux x64 (glibc) | `rug-scan-<version>-linux-x64.tar.gz` |
 | Windows x64 | `rug-scan-<version>-win-x64.tar.gz` |
 
-Get the archive and its checksum from the same standalone build. Use the build artifacts from this repository's Jenkins `linux-x64` lane or build locally with the release script below.
+Get the archive and its checksum from [GitHub Releases](https://github.com/rankupgames/csharp-lint/releases). You can also build both files with the release script below.
 
 ```sh
 set -eu
-sha256sum -c rug-scan-1.0.0-rc.1-linux-x64.tar.gz.sha256
-tar -xzf rug-scan-1.0.0-rc.1-linux-x64.tar.gz
-export PATH="$PWD/rug-scan-1.0.0-rc.1-linux-x64:$PATH"
+sha256sum -c rug-scan-1.0.0-linux-x64.tar.gz.sha256
+tar -xzf rug-scan-1.0.0-linux-x64.tar.gz
+export PATH="$PWD/rug-scan-1.0.0-linux-x64:$PATH"
 rug-scan --version
 ```
 
 ```powershell
-$archive = 'rug-scan-1.0.0-rc.1-win-x64.tar.gz'
+$archive = 'rug-scan-1.0.0-win-x64.tar.gz'
 $expected = (Get-Content "$archive.sha256" -Raw).Trim() -split '\s+' | Select-Object -First 1
 if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $expected) { throw "Checksum mismatch for $archive" }
 tar -xzf $archive
 if ($LASTEXITCODE -ne 0) { throw "Extraction failed for $archive" }
-$installDir = Join-Path (Get-Location) 'rug-scan-1.0.0-rc.1-win-x64'
+$installDir = Join-Path (Get-Location) 'rug-scan-1.0.0-win-x64'
 $env:Path = "$installDir;$env:Path"
 rug-scan --version
 ```
@@ -46,6 +46,8 @@ rug-scan --version
 2. Start with warnings only. Add `rug-scan` to the existing CI job, from the repository root. Findings do not fail the job.
 3. Clear the findings. Fix the code, add your assertion names to the configuration, or suppress a test with a reason.
 4. Enforce. Change the CI command to `rug-scan --deny-warnings`.
+
+To upgrade, change the pinned version and checksum together. To roll back, restore the previous version and checksum together.
 
 ```sh
 rug-scan                          # scan the current directory
@@ -146,6 +148,7 @@ Corpus revisions: dotnet/roslyn `98b902d2`, dotnet/aspnetcore `77e4202b`, abpfra
 ```sh
 python3 scripts/release.py --bench --build-windows   # Linux: checks, corpus benchmarks, both archives
 python scripts/release.py                            # Windows: checks and the Windows archive
+python scripts/release.py --verify-archive dist/rug-scan-1.0.0-win-x64.tar.gz
 ```
 
 The script builds the scanner, installs the archive in a temporary directory, and compares it with the Roslyn reference in `reference/roslyn`. The checks cover fixtures, malformed-source recovery, Unity, the cache, exit codes, and editor diagnostics. The archives and checksum files go to `dist/`.

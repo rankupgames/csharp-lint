@@ -1,6 +1,7 @@
-"""Build and verify a rug-scan release candidate."""
+"""Build and verify a rug-scan release."""
 
 import argparse
+import gzip
 import hashlib
 import json
 import os
@@ -262,7 +263,7 @@ def verify_benchmarks(scanner, reference, workspace, corpus_root):
     corpus_root.mkdir(parents=True, exist_ok=True)
     for repository, revision in CORPORA.items():
         name = "bitwarden" if repository == "bitwarden/server" else repository.split("/")[-1]
-        corpus = corpus_root / name
+        corpus = (corpus_root / name).resolve()
         if not corpus.exists():
             command("git", "init", "-q", corpus)
             command("git", "fetch", "-q", "--depth", "1", f"https://github.com/{repository}", revision, cwd=corpus)
@@ -272,8 +273,9 @@ def verify_benchmarks(scanner, reference, workspace, corpus_root):
                          stdout=subprocess.PIPE).stdout
         check(head == revision and not status, f"Benchmark corpus {repository} must be clean at {revision}")
         print(f"Benchmark {repository} {head}", flush=True)
-        compare(scanner, reference, "--runs", "3", "--config", ROOT / "fixtures/assertions.json", corpus)
         baseline = scan(reference, corpus, cwd=ROOT).stdout.splitlines(keepends=True)
+        check(baseline, f"No reference findings in pinned corpus {repository}")
+        compare(scanner, reference, "--runs", "3", "--config", ROOT / "fixtures/assertions.json", corpus)
         configured = scan(reference, "--config", ROOT / "fixtures/assertions.json", corpus, cwd=ROOT).stdout
         remaining = set(configured.splitlines(keepends=True))
         removed = set(baseline) - remaining
@@ -343,12 +345,18 @@ def build_archive(workspace, rid, target, *, version=None, environment=None):
     if version is None:
         version = scan(built, "--version", cwd=ROOT).stdout.decode().strip().split()[-1]
     name = f"rug-scan-{version}-{rid}"
-    layout = workspace / name
-    layout.mkdir()
-    shutil.copy2(built, layout)
     archive = workspace / f"{name}.tar.gz"
-    with tarfile.open(archive, "w:gz") as bundle:
-        bundle.add(layout, arcname=name)
+    with archive.open("wb") as output, gzip.GzipFile(filename="", mode="wb", fileobj=output, mtime=0) as compressed:
+        with tarfile.open(fileobj=compressed, mode="w") as bundle:
+            directory = tarfile.TarInfo(name)
+            directory.type = tarfile.DIRTYPE
+            directory.mode = 0o755
+            bundle.addfile(directory)
+            executable = tarfile.TarInfo(f"{name}/{built.name}")
+            executable.mode = 0o755
+            executable.size = built.stat().st_size
+            with built.open("rb") as binary:
+                bundle.addfile(executable, binary)
     return archive, version
 
 
@@ -367,25 +375,37 @@ def main():
     parser.add_argument("--bench", action="store_true", help="Run the four pinned Linux corpus benchmarks")
     parser.add_argument("--corpora", type=Path, help="Reuse clean checkouts of the pinned corpora")
     parser.add_argument("--build-windows", action="store_true", help="Also cross-build the Windows x64 archive on Linux")
+    parser.add_argument("--verify-archive", type=Path, help="Install and verify an existing archive and its SHA-256 file")
     args = parser.parse_args()
     check(platform.machine().lower() in {"x86_64", "amd64"} and (WINDOWS or platform.system() == "Linux"),
           "Release builds require native Windows x64 or Linux x64")
     check(not args.bench or not WINDOWS, "Corpus benchmarks require Linux")
     check(not args.corpora or args.bench, "--corpora requires --bench")
     check(not args.build_windows or not WINDOWS, "--build-windows requires Linux")
+    check(not args.verify_archive or not (args.build_windows or args.bench),
+          "--verify-archive cannot build another archive or run corpus benchmarks")
     command("git", "rev-parse", "HEAD")
     command("git", "status", "--short")
-    command("cargo", "--version")
     os.environ["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1"
     target = "x86_64-pc-windows-msvc" if WINDOWS else "x86_64-unknown-linux-gnu"
     dist = ROOT / "dist"
-    dist.mkdir(exist_ok=True)
 
     with tempfile.TemporaryDirectory(prefix="rug-release-") as temporary:
         workspace = Path(temporary)
+        if args.verify_archive:
+            archive = args.verify_archive.resolve()
+            check(archive.name.startswith("rug-scan-") and archive.name.endswith(f"-{RID}.tar.gz"),
+                  f"Expected a rug-scan archive for {RID}")
+            checksum = archive.with_name(f"{archive.name}.sha256").read_text(encoding="ascii").strip()
+            actual = archive_checksum(archive)
+            check(checksum == actual, f"Checksum mismatch for {archive.name}")
+            version = archive.name.removeprefix("rug-scan-").removesuffix(f"-{RID}.tar.gz")
+            print(actual, flush=True)
+        else:
+            command("cargo", "--version")
+            archive, version = build_archive(workspace, RID, target)
         dotnet = dotnet_sdk(workspace)
         command(dotnet, "--version")
-        archive, version = build_archive(workspace, RID, target)
         archives = [archive]
         install = workspace / "install"
         install.mkdir()
@@ -393,8 +413,12 @@ def main():
             bundle.extractall(install, filter="data")
         layout = install / archive.name.removesuffix(".tar.gz")
         scanner = layout / f"rug-scan{SUFFIX}"
+        check(scan(scanner, "--version", cwd=ROOT).stdout.decode().strip() == f"rug-scan {version}",
+              f"Scanner version does not match {archive.name}")
         reference = build_reference(dotnet, workspace)
         verify_install(scanner, reference, workspace)
+        if args.verify_archive:
+            return
         if args.build_windows:
             environment = windows_cross_environment(workspace)
             windows_archive, _ = build_archive(workspace, "win-x64", WINDOWS_TARGET,
@@ -403,12 +427,18 @@ def main():
         if args.bench:
             verify_benchmarks(scanner, reference, workspace,
                               args.corpora.resolve() if args.corpora else workspace / "corpora")
+        dist.mkdir(exist_ok=True)
         for archive in archives:
-            with archive.open("rb") as archive_file:
-                digest = hashlib.file_digest(archive_file, "sha256").hexdigest()
+            checksum = archive_checksum(archive)
             shutil.copyfile(archive, dist / archive.name)
-            (dist / f"{archive.name}.sha256").write_text(f"{digest}  {archive.name}\n", encoding="ascii")
-            print(f"{digest}  {archive.name}", flush=True)
+            (dist / f"{archive.name}.sha256").write_text(f"{checksum}\n", encoding="ascii")
+            print(checksum, flush=True)
+
+
+def archive_checksum(archive):
+    with archive.open("rb") as archive_file:
+        digest = hashlib.file_digest(archive_file, "sha256").hexdigest()
+    return f"{digest}  {archive.name}"
 
 
 if __name__ == "__main__":
