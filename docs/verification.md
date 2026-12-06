@@ -37,8 +37,8 @@ flowchart TD
 | Semantic cache | Compare cold, warm, and uncached results. Exercise source changes, target-specific options, referenced internal declarations, generated code, and selection-scoped clearing. Record repeated scan times and managed allocations from the MSBuild and compiler processes. |
 | Roslyn package | Install from a local feed and check diagnostic locations, per-file severity, the four profiles, and the opt-in xUnit rule. |
 | Analyzer execution budget | Use Roslyn's `ReportAnalyzer` output to compare the package assembly time with the 50 ms budget on clean reference and test consumer builds. Measure the default package and the opt-in audit profile separately. |
-| Consumer precision | Run the opt-in `audit` profile against isolated consumer projects. Label actionable findings, deliberate test inputs, and runtime contracts before changing default severity. |
-| Code fixes | Compile and run before and after each packaged fix. Check that unsafe cases offer no fix. Verify the actions in Visual Studio 2022 17.14. |
+| Consumer precision | Run the opt-in `audit` profile against isolated Uplink Core, Uplink Rapture, and DarkRift projects. Include production and test projects. Label actionable findings, deliberate test inputs, and runtime contracts before changing default severity. |
+| Code fixes | Compile and run before and after each packaged fix. In VS Code with the Microsoft C# extension, match live diagnostic IDs and locations against MSBuild, apply the quick fixes, and check that unsafe cases offer no fix. |
 | Test gardening | Review findings with a stable ledger. Preserve reviews across line moves. Catch changed bindings and reject v1 review carryover, unresolved-origin approvals, and malformed input. Verify a proposed cleanup with isolated tests and coverage. |
 
 Run the installed release checks with `python3 scripts/release.py`. Run the packaged analyzer checks with `python3 -B bench/analyzers.py`. The release checks include `bench/projects.py` and `bench/reports.py`. [Release verification](../scripts/release.py) · [Analyzer verification](../analyzers/README.md)

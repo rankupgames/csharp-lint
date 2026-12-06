@@ -649,7 +649,7 @@ Preview rules stay out of the default profile until they meet the precision and 
 - How the tool identifies generated files beyond Roslyn conventions.
 - Which code scanning systems must be verified for SARIF compatibility.
 - The reference corpus and the owner of precision decisions.
-- Whether the first optional profile should target Unity, ASP.NET Core, or interop code.
+- Whether to add optional Unity, ASP.NET Core, or interop profiles after the [xUnit pilot](../analyzers/README.md#test-gardening-pilot).
 
 ## Product principle
 

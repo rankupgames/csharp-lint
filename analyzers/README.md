@@ -51,7 +51,7 @@ Run the local package and MSBuild consumer test from the repository root.
 
     python3 -B bench/analyzers.py
 
-The test builds the package from the lock files, installs it from a temporary local feed, and checks the diagnostic locations. It also loads the packaged code fixes in a Roslyn workspace and compiles and runs the examples. The code fixes cover redundant casts in a value return or typed initializer, automatic property reads on `this`, and direct calls on `this` to a parameterless method that returns a constant. The reflection fixes require the rewritten member to preserve compiler warnings and errors. Visual Studio 2022 17.14 is the target for editor verification.
+The test builds the package from the lock files, installs it from a temporary local feed, and checks the diagnostic locations. It also loads the packaged code fixes in a Roslyn workspace and compiles and runs the examples. The code fixes cover redundant casts in a value return or typed initializer, automatic property reads on `this`, and direct calls on `this` to a parameterless method that returns a constant. The reflection fixes require the rewritten member to preserve compiler warnings and errors. Verify live diagnostics and quick fixes in VS Code with the Microsoft C# extension.
 
 For a Windows design-time check, run Visual Studio's `CompileDesignTime` MSBuild target. Set `DesignTimeBuild`, `BuildingInsideVisualStudio`, `SkipCompilerExecution`, and `ProvideCommandLineArgs` to `true`. Capture `@(_CompilerCommandLineArgs)` with `WriteLinesToFile` and replay the arguments with Visual Studio's compiler. MSBuild's JSON export can treat compiler switches as file paths.
 
@@ -100,7 +100,7 @@ Add the file to that project's MSBuild items so the rule applies across the comp
 </ItemGroup>
 ```
 
-RUG1009 checks whether both sides of an equality assertion come from the same captured result, including a result captured with `await`. Separate calls can produce different values. Keep the existing xUnit analyzers for framework checks. The native scanner provides RUG1001 and RUG1003 across test frameworks.
+The first framework pilot applies RUG1009 to the `Uplink.Core.Tests` xUnit project. It checks whether both sides of an equality assertion come from the same captured result, including a result captured with `await`. An assertion that compares one result with itself can pass for any value. Keep the existing xUnit analyzers for framework checks. The native scanner provides RUG1001 and RUG1003 across test frameworks.
 
 Set the test project's MSBuild `ErrorLog` property to `oracle.sarif,version=2.1` and run `dotnet build --no-incremental` for that project. The report and reviewed ledger each need one successful compiler invocation with RUG1009 enabled. From the lint checkout, run `python3 -B bench/gardening.py REPORT --root CHECKOUT --baseline REVIEWED` with the path to the generated report, the consumer checkout, and the reviewed ledger.
 
@@ -120,4 +120,4 @@ The v2 fingerprint includes the resolved origin declaration, assembly identity, 
 | RUG1008 | Review reflection against the boundary the test protects. RUG0007 covers typed alternatives for a subset of reflection calls. |
 | RUG1009 | Run the opt-in analyzer and ratchet new findings with the reviewed SARIF ledger. |
 
-The pilot runs the analyzer in MSBuild and reviews proposed folds locally. A fold passes when every selected case passes and the covered production lines and branch outcomes match the baseline. Record the source revision, retained inputs, test results, and coverage comparison before cleaning up the isolated workspace. [Verification guide](../docs/verification.md)
+The pilot uses MSBuild and the ledger command as its check. Add a local agent hook only if pilot use shows a gap in that check. A fold passes when every selected case passes and the covered production lines and branch outcomes match the baseline. Keep reviewed ledgers in version history. Record the source revision, retained inputs, test results, and coverage comparison before cleaning up the isolated workspace. [Verification guide](../docs/verification.md)
