@@ -23,4 +23,12 @@ The first command checks the installed CLI, selective cache invalidation, Unity 
 
 Change expected findings only for intentional behavior changes. Preserve fixture bytes, including BOM and CRLF inputs. Delete task-owned temporary builds after verification. Commit, push, or publish only when asked.
 
+## Jenkins access from DEV-3
+
+Use the native Jenkins build linked from the exact commit's check. Start with the configured WispKey relay and the paired owner project. Check relay enrollment with the MCP server's `WISPKEY_VAULT_PATH`.
+
+For console text or artifacts, use the approved WispKey route that returns the body. On `relay_unconfirmed`, check the Mac tray, Cloud owner presence, or Jenkins before retrying. A stale owner heartbeat can leave the tray empty.
+
+If the public Jenkins endpoint returns an edge error, resolve the `jenkins` connection for `rug-dev-3` in the machine registry. From the Mac, use the connection's WispKey read-only credential for the native Jenkins API. Verify identity at `whoAmI/api/json` before reading the build or its artifacts.
+
 The [README](README.md) covers installation, consumer project setup, and measured benchmarks. Research lives in the C# Lint Linear project. [Competitors and reuse](https://linear.app/rankupgames/document/competitors-and-reuse-129428d0304e) · [Test gardening](https://linear.app/rankupgames/document/test-profile-prevent-prune-ratchet-d098264a46a9)
