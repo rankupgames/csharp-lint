@@ -81,13 +81,9 @@ public sealed class CompoundDecisionCodeFix : CodeFixProvider
             var updatedBlock = block.WithStatements(block.Statements.Replace(statement, statement.WithCondition(call))
                 .Insert(index, predicate));
             var updatedScope = scope == block ? updatedBlock : scope.ReplaceNode(block, updatedBlock);
-            var annotation = new SyntaxAnnotation();
-            var changedRoot = root.ReplaceNode(scope, updatedScope.WithAdditionalAnnotations(annotation));
-            var changed = context.Document.WithSyntaxRoot(changedRoot);
-            var verifiedModel = await changed.GetSemanticModelAsync(cancellation).ConfigureAwait(false);
-            var changedSpan = changedRoot.GetAnnotatedNodes(annotation).Single().Span;
-            if (verifiedModel is null ||
-                !originalDiagnostics.SequenceEqual(CodeFixSafety.CompilerDiagnostics(verifiedModel, changedSpan, cancellation)))
+            Document? changed = await CodeFixSafety.VerifyReplacementAsync(
+                context.Document, root, scope, updatedScope, originalDiagnostics, cancellation).ConfigureAwait(false);
+            if (changed is null)
             {
                 continue;
             }

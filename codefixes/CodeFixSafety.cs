@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Threading;
+using System.Threading.Tasks;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -118,4 +119,21 @@ internal static class CodeFixSafety
             .OrderBy(diagnostic => diagnostic.Id, System.StringComparer.Ordinal)
             .ThenBy(diagnostic => diagnostic.Severity)
             .ThenBy(diagnostic => diagnostic.Message, System.StringComparer.Ordinal);
+
+    // Locate the rewritten scope after its span changes and check diagnostics before offering the edit.
+    internal static async Task<Document?> VerifyReplacementAsync(
+        Document document, SyntaxNode root, SyntaxNode scope, SyntaxNode replacement,
+        IEnumerable<(string Id, DiagnosticSeverity Severity, string Message)> originalDiagnostics,
+        CancellationToken cancellation)
+    {
+        SyntaxAnnotation annotation = new();
+        SyntaxNode changedRoot = root.ReplaceNode(scope, replacement.WithAdditionalAnnotations(annotation));
+        Document changed = document.WithSyntaxRoot(changedRoot);
+        SemanticModel? verifiedModel = await changed.GetSemanticModelAsync(cancellation).ConfigureAwait(false);
+        TextSpan changedSpan = changedRoot.GetAnnotatedNodes(annotation).Single().Span;
+        return verifiedModel is not null &&
+            originalDiagnostics.SequenceEqual(CompilerDiagnostics(verifiedModel, changedSpan, cancellation))
+            ? changed
+            : null;
+    }
 }

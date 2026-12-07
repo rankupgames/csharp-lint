@@ -55,14 +55,10 @@ public sealed class ReflectionAccessCodeFix : CodeFixProvider
 
             // Keep the object result type of the original reflection call.
             var typed = SyntaxFactory.CastExpression(resultType, replacement.Expression).WithTriviaFrom(access);
-            var annotation = new SyntaxAnnotation();
-            var updatedScope = scope.ReplaceNode(access, typed).WithAdditionalAnnotations(annotation);
-            var changedRoot = root.ReplaceNode(scope, updatedScope);
-            var changed = context.Document.WithSyntaxRoot(changedRoot);
-            var verifiedModel = await changed.GetSemanticModelAsync(cancellation).ConfigureAwait(false);
-            var changedSpan = changedRoot.GetAnnotatedNodes(annotation).Single().Span;
-            if (verifiedModel is null ||
-                !originalDiagnostics.SequenceEqual(CodeFixSafety.CompilerDiagnostics(verifiedModel, changedSpan, cancellation)))
+            MemberDeclarationSyntax updatedScope = scope.ReplaceNode(access, typed);
+            Document? changed = await CodeFixSafety.VerifyReplacementAsync(
+                context.Document, root, scope, updatedScope, originalDiagnostics, cancellation).ConfigureAwait(false);
+            if (changed is null)
             {
                 continue;
             }
