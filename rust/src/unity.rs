@@ -21,18 +21,28 @@ struct SourceFilter {
 
 /// Reads Unity's generated, one-argument-per-line compiler response files.
 /// Source arguments are relative to the compiler's working directory, the Unity project root.
-pub fn load(dir: &Path, root: &Path, inputs: &[PathBuf], resolve_paths: bool) -> io::Result<HashMap<PathBuf, Arc<Defines>>> {
+pub fn load(
+    dir: &Path,
+    root: &Path,
+    inputs: &[PathBuf],
+    resolve_paths: bool,
+) -> io::Result<HashMap<PathBuf, Arc<Defines>>> {
     let mut filters = Vec::with_capacity(inputs.len());
     for input in inputs {
         let path = absolute_path(input, root);
         let resolved = resolve_paths.then(|| fs::canonicalize(&path)).transpose()?;
-        filters.push(SourceFilter { path, resolved, matched: false });
+        filters.push(SourceFilter {
+            path,
+            resolved,
+            matched: false,
+        });
     }
     let mut sources: HashMap<_, Arc<Defines>> = HashMap::new();
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let path = entry.path();
-        if !entry.file_type()?.is_file() || path.extension().and_then(|ext| ext.to_str()) != Some("rsp")
+        if !entry.file_type()?.is_file()
+            || path.extension().and_then(|ext| ext.to_str()) != Some("rsp")
             || path.to_string_lossy().ends_with(".mvfrm.rsp")
         {
             continue;
@@ -40,14 +50,20 @@ pub fn load(dir: &Path, root: &Path, inputs: &[PathBuf], resolve_paths: bool) ->
         let mut names = BTreeSet::new();
         let mut files = Vec::new();
         let response = fs::read_to_string(&path)?;
-        for line in response.trim_start_matches('\u{feff}').lines().map(str::trim) {
+        for line in response
+            .trim_start_matches('\u{feff}')
+            .lines()
+            .map(str::trim)
+        {
             if let Some(value) = ["-define:", "/define:", "-d:", "/d:"]
                 .iter()
                 .find_map(|prefix| line.strip_prefix(prefix))
             {
                 for name in unquote(value).split([',', ';']).map(str::trim) {
                     let mut bytes = name.bytes();
-                    if !bytes.next().is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+                    if !bytes
+                        .next()
+                        .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
                         || !bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
                         || matches!(name, "true" | "false")
                     {
@@ -74,13 +90,19 @@ pub fn load(dir: &Path, root: &Path, inputs: &[PathBuf], resolve_paths: bool) ->
         }
         let mut hash = DefaultHasher::new();
         names.hash(&mut hash);
-        let defines = Arc::new(Defines { names, fingerprint: hash.finish() });
+        let defines = Arc::new(Defines {
+            names,
+            fingerprint: hash.finish(),
+        });
         for file in files {
             insert_source(&mut sources, file, Arc::clone(&defines), &path)?;
         }
     }
     if let Some(filter) = filters.iter().find(|filter| !filter.matched) {
-        return Err(invalid(dir, format!("no compiled C# sources match {}", filter.path.display())));
+        return Err(invalid(
+            dir,
+            format!("no compiled C# sources match {}", filter.path.display()),
+        ));
     }
     Ok(sources)
 }
@@ -89,10 +111,14 @@ fn select_source(path: &Path, filters: &mut [SourceFilter]) -> bool {
     let mut resolved = None;
     let mut selected = false;
     for filter in filters {
-        if path.starts_with(&filter.path) || filter.resolved.as_ref().is_some_and(|input| {
-            resolved.get_or_insert_with(|| resolve_for_selection(path)).as_ref()
-                .is_some_and(|source| source.starts_with(input))
-        }) {
+        if path.starts_with(&filter.path)
+            || filter.resolved.as_ref().is_some_and(|input| {
+                resolved
+                    .get_or_insert_with(|| resolve_for_selection(path))
+                    .as_ref()
+                    .is_some_and(|source| source.starts_with(input))
+            })
+        {
             filter.matched = true;
             selected = true;
         }
@@ -109,7 +135,9 @@ fn resolve_for_selection(path: &Path) -> Option<PathBuf> {
     })
 }
 
-pub fn resolve_source_paths(sources: HashMap<PathBuf, Arc<Defines>>) -> io::Result<HashMap<PathBuf, Arc<Defines>>> {
+pub fn resolve_source_paths(
+    sources: HashMap<PathBuf, Arc<Defines>>,
+) -> io::Result<HashMap<PathBuf, Arc<Defines>>> {
     let mut resolved = HashMap::with_capacity(sources.len());
     for (path, defines) in sources {
         source_metadata(&path)?;
@@ -119,14 +147,22 @@ pub fn resolve_source_paths(sources: HashMap<PathBuf, Arc<Defines>>) -> io::Resu
 }
 
 fn insert_source(
-    sources: &mut HashMap<PathBuf, Arc<Defines>>, file: PathBuf, defines: Arc<Defines>, origin: &Path,
+    sources: &mut HashMap<PathBuf, Arc<Defines>>,
+    file: PathBuf,
+    defines: Arc<Defines>,
+    origin: &Path,
 ) -> io::Result<()> {
     match sources.entry(file) {
         std::collections::hash_map::Entry::Vacant(entry) => {
             entry.insert(defines);
         }
-        std::collections::hash_map::Entry::Occupied(entry) if entry.get().names != defines.names => {
-            return Err(invalid(origin, format!("conflicting defines for {}", entry.key().display())));
+        std::collections::hash_map::Entry::Occupied(entry)
+            if entry.get().names != defines.names =>
+        {
+            return Err(invalid(
+                origin,
+                format!("conflicting defines for {}", entry.key().display()),
+            ));
         }
         _ => {}
     }
@@ -144,16 +180,25 @@ pub fn source_metadata(path: &Path) -> io::Result<fs::Metadata> {
 
 fn source_argument(line: &str) -> Option<&str> {
     let source = unquote(line);
-    let is_switch = source == line && (line.starts_with(['-', '#'])
-        || line.strip_prefix('/').and_then(|arg| arg.split_once(':'))
-            .is_some_and(|(name, _)| !name.contains(['/', '\\'])));
+    let is_switch = source == line
+        && (line.starts_with(['-', '#'])
+            || line
+                .strip_prefix('/')
+                .and_then(|arg| arg.split_once(':'))
+                .is_some_and(|(name, _)| !name.contains(['/', '\\'])));
     (!is_switch && source.ends_with(".cs") && !source.contains('"')).then_some(source)
 }
 
 fn unquote(value: &str) -> &str {
-    value.strip_prefix('"').and_then(|rest| rest.strip_suffix('"')).unwrap_or(value)
+    value
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+        .unwrap_or(value)
 }
 
 fn invalid(path: &Path, reason: impl std::fmt::Display) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, format!("{}: {reason}", path.display()))
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!("{}: {reason}", path.display()),
+    )
 }

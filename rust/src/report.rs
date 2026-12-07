@@ -24,7 +24,10 @@ impl Format {
             Some("text") => Ok(Self::Text),
             Some("json") => Ok(Self::Json),
             Some("sarif") => Ok(Self::Sarif),
-            _ => Err(io::Error::new(io::ErrorKind::InvalidInput, "--format requires text, json, or sarif")),
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "--format requires text, json, or sarif",
+            )),
         }
     }
 }
@@ -36,8 +39,16 @@ pub(super) struct Options {
 }
 
 impl Options {
-    pub(super) fn new(format: Format, baseline: Option<&Path>, show_suppressed: bool) -> io::Result<Self> {
-        Ok(Self { format, baseline: baseline.map(baseline::Baseline::load).transpose()?, show_suppressed })
+    pub(super) fn new(
+        format: Format,
+        baseline: Option<&Path>,
+        show_suppressed: bool,
+    ) -> io::Result<Self> {
+        Ok(Self {
+            format,
+            baseline: baseline.map(baseline::Baseline::load).transpose()?,
+            show_suppressed,
+        })
     }
 
     pub(super) fn needs_evidence(&self) -> bool {
@@ -63,8 +74,13 @@ fn apply_policy(results: &mut Vec<Value>, options: &Options) -> Counts {
     let sarif = options.format == Format::Sarif;
     let mut occurrences = HashMap::new();
     if options.baseline.is_some() {
-        for result in results.iter().filter(|result| result.get("suppressions").is_none()) {
-            if let Some((anchor, _)) = result_fingerprint(result, sarif).and_then(|key| key.split_once(':')) {
+        for result in results
+            .iter()
+            .filter(|result| result.get("suppressions").is_none())
+        {
+            if let Some((anchor, _)) =
+                result_fingerprint(result, sarif).and_then(|key| key.split_once(':'))
+            {
                 *occurrences.entry(anchor.to_owned()).or_insert(0) += 1;
             }
         }
@@ -81,9 +97,18 @@ fn apply_policy(results: &mut Vec<Value>, options: &Options) -> Counts {
                 &result["evidence"]
             };
             let review = result_fingerprint(result, sarif)
-                .filter(|key| key.strip_suffix(":1").is_some_and(|anchor| occurrences.get(anchor) == Some(&1)))
-                .filter(|_| evidence.as_str().is_some_and(|line| !line.trim().is_empty()))
-                .and_then(|key| baseline.review(key, result["ruleId"].as_str().expect("report rule")));
+                .filter(|key| {
+                    key.strip_suffix(":1")
+                        .is_some_and(|anchor| occurrences.get(anchor) == Some(&1))
+                })
+                .filter(|_| {
+                    evidence
+                        .as_str()
+                        .is_some_and(|line| !line.trim().is_empty())
+                })
+                .and_then(|key| {
+                    baseline.review(key, result["ruleId"].as_str().expect("report rule"))
+                });
             if let Some(review) = review {
                 if options.show_suppressed {
                     result["baselineState"] = json!("unchanged");
@@ -94,7 +119,10 @@ fn apply_policy(results: &mut Vec<Value>, options: &Options) -> Counts {
             result["baselineState"] = json!("new");
         }
         counts.active += 1;
-        counts.gating += usize::from(matches!(result[if sarif { "level" } else { "severity" }].as_str(), Some("warning" | "error")));
+        counts.gating += usize::from(matches!(
+            result[if sarif { "level" } else { "severity" }].as_str(),
+            Some("warning" | "error")
+        ));
         true
     });
     counts
@@ -102,12 +130,23 @@ fn apply_policy(results: &mut Vec<Value>, options: &Options) -> Counts {
 
 fn write_text(output: &mut impl Write, results: &[Value]) -> io::Result<()> {
     for result in results {
-        write!(output, "{}({},{}): {} {}: {}", result["path"].as_str().expect("report path"),
-            result["region"]["startLine"], result["region"]["startColumn"], result["severity"].as_str().expect("report severity"),
-            result["ruleId"].as_str().expect("report rule"), result["message"].as_str().expect("report message"))?;
+        write!(
+            output,
+            "{}({},{}): {} {}: {}",
+            result["path"].as_str().expect("report path"),
+            result["region"]["startLine"],
+            result["region"]["startColumn"],
+            result["severity"].as_str().expect("report severity"),
+            result["ruleId"].as_str().expect("report rule"),
+            result["message"].as_str().expect("report message")
+        )?;
         if let Some(suppressions) = result["suppressions"].as_array() {
             for suppression in suppressions {
-                let policy = if suppression["kind"] == "external" { "baseline" } else { "source policy" };
+                let policy = if suppression["kind"] == "external" {
+                    "baseline"
+                } else {
+                    "source policy"
+                };
                 write!(output, " [suppressed by {policy}")?;
                 if let Some(reason) = suppression["justification"].as_str() {
                     write!(output, ": {}", reason.replace(['\r', '\n'], " "))?;
@@ -120,20 +159,38 @@ fn write_text(output: &mut impl Write, results: &[Value]) -> io::Result<()> {
     output.flush()
 }
 
-pub(super) fn write(output: &mut impl Write, options: &Options, cwd: &Path, files: &[PathBuf], scans: &[FileScan]) -> io::Result<usize> {
+pub(super) fn write(
+    output: &mut impl Write,
+    options: &Options,
+    cwd: &Path,
+    files: &[PathBuf],
+    scans: &[FileScan],
+) -> io::Result<usize> {
     let format = options.format;
     let mut results = Vec::new();
-    for (file, scan) in files.iter().zip(scans).filter(|(_, scan)| !scan.findings.is_empty()) {
+    for (file, scan) in files
+        .iter()
+        .zip(scans)
+        .filter(|(_, scan)| !scan.findings.is_empty())
+    {
         let source = fs::read(file)?;
-        let metadata = scan.metadata.as_ref().ok_or_else(|| io::Error::other("report source metadata is missing"))?;
+        let metadata = scan
+            .metadata
+            .as_ref()
+            .ok_or_else(|| io::Error::other("report source metadata is missing"))?;
         check_scan_metadata(file, metadata)?;
         let source = source.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&source);
         let starts = line_starts(source);
         let relative = relative_path(file, cwd);
-        let path = relative.to_str().ok_or_else(|| io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("source path is not valid Unicode for a structured report: {file:?}"),
-        ))?.replace(std::path::MAIN_SEPARATOR, "/");
+        let path = relative
+            .to_str()
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("source path is not valid Unicode for a structured report: {file:?}"),
+                )
+            })?
+            .replace(std::path::MAIN_SEPARATOR, "/");
         #[cfg(windows)]
         let path = if let Some(unc) = path.strip_prefix("//?/UNC/") {
             format!("//{unc}")
@@ -142,10 +199,13 @@ pub(super) fn write(output: &mut impl Write, options: &Options, cwd: &Path, file
         } else {
             path
         };
-        let location = (format == Format::Sarif).then(|| artifact_location(&path)).transpose()?;
+        let location = (format == Format::Sarif)
+            .then(|| artifact_location(&path))
+            .transpose()?;
         let mut occurrences = HashMap::new();
         for finding in &scan.findings {
-            let start = *starts.get(finding.line - 1)
+            let start = *starts
+                .get(finding.line - 1)
                 .ok_or_else(|| io::Error::other(format!("finding line is missing from {path}")))?;
             let end = starts.get(finding.line).copied().unwrap_or(source.len());
             let line = String::from_utf8_lossy(&source[start..end]);
@@ -173,7 +233,8 @@ pub(super) fn write(output: &mut impl Write, options: &Options, cwd: &Path, file
                 })
             };
             if let Some(reason) = &finding.suppression {
-                result["suppressions"] = json!([{"kind": "inSource", "status": "accepted", "justification": reason}]);
+                result["suppressions"] =
+                    json!([{"kind": "inSource", "status": "accepted", "justification": reason}]);
             }
             results.push(result);
         }
@@ -222,14 +283,22 @@ pub(super) fn write(output: &mut impl Write, options: &Options, cwd: &Path, file
 
 fn finding_anchor(fields: &[&str], suppressed: bool) -> u64 {
     let anchor = fingerprint(fields);
-    if suppressed { !anchor } else { anchor }
+    if suppressed {
+        !anchor
+    } else {
+        anchor
+    }
 }
 
 fn fingerprint(fields: &[&str]) -> u64 {
     // FNV-1a over length-prefixed UTF-8 fields. This encoding is part of fingerprint v1.
     let mut hash = 0xcbf29ce484222325u64;
     for field in fields {
-        for byte in (field.len() as u64).to_le_bytes().into_iter().chain(field.bytes()) {
+        for byte in (field.len() as u64)
+            .to_le_bytes()
+            .into_iter()
+            .chain(field.bytes())
+        {
             hash = (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3);
         }
     }
@@ -237,7 +306,10 @@ fn fingerprint(fields: &[&str]) -> u64 {
 }
 
 pub(super) fn write_projects(
-    output: &mut impl Write, options: &Options, cwd: &Path, projects: &[ProjectResult],
+    output: &mut impl Write,
+    options: &Options,
+    cwd: &Path,
+    projects: &[ProjectResult],
 ) -> io::Result<Counts> {
     let format = options.format;
     let mut counts = Counts::default();
@@ -265,16 +337,32 @@ pub(super) fn write_projects(
             }
             let path = report_path(&finding.path, cwd)?;
             if !options.needs_evidence() {
-                writeln!(output, "{path}({},{}): {} {}: {}", finding.region["startLine"],
-                    finding.region["startColumn"], finding.level, finding.rule_id, finding.message)?;
+                writeln!(
+                    output,
+                    "{path}({},{}): {} {}: {}",
+                    finding.region["startLine"],
+                    finding.region["startColumn"],
+                    finding.level,
+                    finding.rule_id,
+                    finding.message
+                )?;
                 counts.active += 1;
                 counts.gating += usize::from(matches!(finding.level.as_str(), "warning" | "error"));
                 continue;
             }
-            let anchor = finding_anchor(&[
-                &project_path, &project.context.configuration, &project.context.platform,
-                &project.context.framework, &path, &finding.rule_id, &finding.message, finding.evidence.trim(),
-            ], suppressed);
+            let anchor = finding_anchor(
+                &[
+                    &project_path,
+                    &project.context.configuration,
+                    &project.context.platform,
+                    &project.context.framework,
+                    &path,
+                    &finding.rule_id,
+                    &finding.message,
+                    finding.evidence.trim(),
+                ],
+                suppressed,
+            );
             let occurrence = occurrences.entry(anchor).or_insert(0);
             *occurrence += 1;
             let identity = format!("{anchor:016x}:{}", *occurrence);
@@ -311,24 +399,31 @@ pub(super) fn write_projects(
         write_text(output, &findings)?;
         return Ok(counts);
     }
-    let rules: Vec<_> = rules.into_iter().map(|(id, rule)| {
-        let text = rule["help"]["text"].as_str()
-            .or_else(|| rule["fullDescription"]["text"].as_str())
-            .or_else(|| rule["shortDescription"]["text"].as_str()).unwrap_or(id);
-        let level = rule["defaultConfiguration"]["level"].as_str().unwrap_or("warning");
-        if format == Format::Sarif {
-            let mut descriptor = json!({
-                "id": id, "shortDescription": {"text": text}, "help": {"text": text},
-                "defaultConfiguration": {"level": level},
-            });
-            if let Some(uri) = rule["helpUri"].as_str() {
-                descriptor["helpUri"] = json!(uri);
+    let rules: Vec<_> = rules
+        .into_iter()
+        .map(|(id, rule)| {
+            let text = rule["help"]["text"]
+                .as_str()
+                .or_else(|| rule["fullDescription"]["text"].as_str())
+                .or_else(|| rule["shortDescription"]["text"].as_str())
+                .unwrap_or(id);
+            let level = rule["defaultConfiguration"]["level"]
+                .as_str()
+                .unwrap_or("warning");
+            if format == Format::Sarif {
+                let mut descriptor = json!({
+                    "id": id, "shortDescription": {"text": text}, "help": {"text": text},
+                    "defaultConfiguration": {"level": level},
+                });
+                if let Some(uri) = rule["helpUri"].as_str() {
+                    descriptor["helpUri"] = json!(uri);
+                }
+                descriptor
+            } else {
+                json!({"id": id, "severity": level, "help": text})
             }
-            descriptor
-        } else {
-            json!({"id": id, "severity": level, "help": text})
-        }
-    }).collect();
+        })
+        .collect();
     let version = env!("CARGO_PKG_VERSION");
     let document = if format == Format::Sarif {
         json!({
@@ -355,8 +450,15 @@ pub(super) fn write_projects(
 }
 
 fn report_path(path: &Path, cwd: &Path) -> io::Result<String> {
-    relative_path(path, cwd).to_str().map(|path| path.replace(std::path::MAIN_SEPARATOR, "/"))
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, format!("non-Unicode report path: {path:?}")))
+    relative_path(path, cwd)
+        .to_str()
+        .map(|path| path.replace(std::path::MAIN_SEPARATOR, "/"))
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("non-Unicode report path: {path:?}"),
+            )
+        })
 }
 
 fn artifact_location(path: &str) -> io::Result<Value> {
@@ -366,10 +468,16 @@ fn artifact_location(path: &str) -> io::Result<Value> {
         let uri = if let Some(unc) = path.strip_prefix("//").filter(|unc| !unc.starts_with("./")) {
             format!("file://{}", artifact_uri(unc))
         } else {
-            let Some(drive) = path.as_bytes().first().filter(|drive| drive.is_ascii_alphabetic()) else {
+            let Some(drive) = path
+                .as_bytes()
+                .first()
+                .filter(|drive| drive.is_ascii_alphabetic())
+            else {
                 return Err(io::Error::other("invalid drive in SARIF source path"));
             };
-            let tail = path[1..].strip_prefix(':').filter(|tail| tail.starts_with('/'))
+            let tail = path[1..]
+                .strip_prefix(':')
+                .filter(|tail| tail.starts_with('/'))
                 .ok_or_else(|| io::Error::other("unsupported absolute SARIF source path"))?;
             format!("file:///{}:{}", char::from(*drive), artifact_uri(tail))
         };

@@ -30,15 +30,28 @@ pub(super) struct Selection<'a> {
 }
 
 impl Options {
-    pub(super) fn read(&mut self, flag: &OsStr, args: &mut impl Iterator<Item = OsString>) -> io::Result<bool> {
+    pub(super) fn read(
+        &mut self,
+        flag: &OsStr,
+        args: &mut impl Iterator<Item = OsString>,
+    ) -> io::Result<bool> {
         match flag.to_str() {
-            Some("--project") => self.project = Some(option(&self.project, "--project", args)?.into()),
-            Some("--solution") => self.solution = Some(option(&self.solution, "--solution", args)?.into()),
-            Some("--configuration") => {
-                self.configuration = Some(text_option(&self.configuration, "--configuration", args)?)
+            Some("--project") => {
+                self.project = Some(option(&self.project, "--project", args)?.into())
             }
-            Some("--platform") => self.platform = Some(text_option(&self.platform, "--platform", args)?),
-            Some("--framework") => self.framework = Some(text_option(&self.framework, "--framework", args)?),
+            Some("--solution") => {
+                self.solution = Some(option(&self.solution, "--solution", args)?.into())
+            }
+            Some("--configuration") => {
+                self.configuration =
+                    Some(text_option(&self.configuration, "--configuration", args)?)
+            }
+            Some("--platform") => {
+                self.platform = Some(text_option(&self.platform, "--platform", args)?)
+            }
+            Some("--framework") => {
+                self.framework = Some(text_option(&self.framework, "--framework", args)?)
+            }
             Some("--no-cache") if !self.no_cache => self.no_cache = true,
             Some("--clear-cache") if !self.clear_cache => self.clear_cache = true,
             Some("--no-cache" | "--clear-cache") => {
@@ -87,7 +100,11 @@ impl Options {
     }
 }
 
-fn option<T>(slot: &Option<T>, name: &str, args: &mut impl Iterator<Item = OsString>) -> io::Result<OsString> {
+fn option<T>(
+    slot: &Option<T>,
+    name: &str,
+    args: &mut impl Iterator<Item = OsString>,
+) -> io::Result<OsString> {
     if slot.is_some() {
         return Err(invalid(format!("duplicate {name}")));
     }
@@ -96,7 +113,11 @@ fn option<T>(slot: &Option<T>, name: &str, args: &mut impl Iterator<Item = OsStr
         .ok_or_else(|| invalid(format!("{name} requires a value")))
 }
 
-fn text_option(slot: &Option<String>, name: &str, args: &mut impl Iterator<Item = OsString>) -> io::Result<String> {
+fn text_option(
+    slot: &Option<String>,
+    name: &str,
+    args: &mut impl Iterator<Item = OsString>,
+) -> io::Result<String> {
     option(slot, name, args)?
         .into_string()
         .ok()
@@ -175,7 +196,9 @@ pub(super) fn run(
     let results: io::Result<Vec<_>> = pool.install(|| {
         compilations
             .into_par_iter()
-            .map(|compilation| compiler::analyze(compilation, cache.as_deref(), embedded.as_deref()))
+            .map(|compilation| {
+                compiler::analyze(compilation, cache.as_deref(), embedded.as_deref())
+            })
             .collect()
     });
     let mut results = results?;
@@ -235,9 +258,9 @@ fn cache_root() -> io::Result<PathBuf> {
         .map(PathBuf::from)
         .filter(|dir| dir.is_absolute())
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")));
-    let base = base
-        .filter(|dir| dir.is_absolute())
-        .ok_or_else(|| io::Error::other("no per-user cache directory is available; use --no-cache"))?;
+    let base = base.filter(|dir| dir.is_absolute()).ok_or_else(|| {
+        io::Error::other("no per-user cache directory is available; use --no-cache")
+    })?;
     Ok(base.join("rug-scan").join("semantic-v1"))
 }
 
@@ -267,7 +290,10 @@ impl Scratch {
 impl Drop for Scratch {
     fn drop(&mut self) {
         if let Err(error) = fs::remove_dir_all(&self.0) {
-            eprintln!("failed to clean project scan directory {}: {error}", self.0.display());
+            eprintln!(
+                "failed to clean project scan directory {}: {error}",
+                self.0.display()
+            );
         }
     }
 }

@@ -1,4 +1,8 @@
-use std::{env, fs, hash::{DefaultHasher, Hash, Hasher}, path::PathBuf};
+use std::{
+    env, fs,
+    hash::{DefaultHasher, Hash, Hasher},
+    path::PathBuf,
+};
 
 fn main() {
     println!("cargo:rerun-if-env-changed=RUG_SCAN_EMBEDDED_ANALYZER");
@@ -21,7 +25,10 @@ fn main() {
     include_bytes!("grammar/tree_sitter/parser.h").hash(&mut grammar_hash);
     include_bytes!("grammar/tree_sitter/array.h").hash(&mut grammar_hash);
     include_bytes!("grammar/tree_sitter/alloc.h").hash(&mut grammar_hash);
-    println!("cargo:rustc-env=RUG_GRAMMAR_BUILD_ID={:016x}", grammar_hash.finish());
+    println!(
+        "cargo:rustc-env=RUG_GRAMMAR_BUILD_ID={:016x}",
+        grammar_hash.finish()
+    );
 
     let bytes = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(source, 64 * 1024 * 1024)
         .expect("valid compressed C# parser");
@@ -36,7 +43,10 @@ fn main() {
         "_external_scanner_deserialize",
         "_external_scanner_scan",
     ] {
-        build.define(&format!("tree_sitter_c_sharp{name}"), Some(format!("tree_sitter_rug_c_sharp{name}").as_str()));
+        build.define(
+            &format!("tree_sitter_c_sharp{name}"),
+            Some(format!("tree_sitter_rug_c_sharp{name}").as_str()),
+        );
     }
     build
         .include("grammar")

@@ -13,8 +13,8 @@ use super::{canonical_file, digest, CompilerFinding, Diagnostics, ProjectResult}
 const ANALYZER: &str = "RugScan.Analyzers.dll";
 const EMBEDDED_ANALYZER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/RugScan.Analyzers.dll"));
 const RULES: &[&str] = &[
-    "RUG0001", "RUG0002", "RUG0003", "RUG0004", "RUG0005", "RUG0006", "RUG0007", "RUG0008", "RUG0009", "RUG0010",
-    "RUG0011", "RUG0012", "RUG0014", "RUG1009",
+    "RUG0001", "RUG0002", "RUG0003", "RUG0004", "RUG0005", "RUG0006", "RUG0007", "RUG0008",
+    "RUG0009", "RUG0010", "RUG0011", "RUG0012", "RUG0014", "RUG1009",
 ];
 
 #[derive(PartialEq, Eq)]
@@ -46,7 +46,9 @@ pub(super) fn materialize_embedded(work: &Path) -> io::Result<Option<PathBuf>> {
 }
 
 pub(super) fn analyze(
-    build: Compilation, cache: Option<&Path>, embedded: Option<&Path>,
+    build: Compilation,
+    cache: Option<&Path>,
+    embedded: Option<&Path>,
 ) -> io::Result<(ProjectResult, CacheState)> {
     let analyzer = resolve_analyzer(&build, embedded)?;
     let cache = if let Some(cache) = cache {
@@ -93,10 +95,10 @@ pub(super) fn analyze(
 }
 
 fn resolve_analyzer(build: &Compilation, embedded: Option<&Path>) -> io::Result<SelectedAnalyzer> {
-    let mut installed = build
-        .analyzers
-        .iter()
-        .filter(|path| path.file_name().is_some_and(|name| name.eq_ignore_ascii_case(ANALYZER)));
+    let mut installed = build.analyzers.iter().filter(|path| {
+        path.file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case(ANALYZER))
+    });
     if let Some(path) = installed.next() {
         if installed.next().is_some() {
             return Err(io::Error::other(
@@ -122,15 +124,17 @@ fn resolve_analyzer(build: &Compilation, embedded: Option<&Path>) -> io::Result<
             ),
         )
     })?;
-    Ok(SelectedAnalyzer { path, append_to_arguments: true, embedded: embedded.is_some() })
+    Ok(SelectedAnalyzer {
+        path,
+        append_to_arguments: true,
+        embedded: embedded.is_some(),
+    })
 }
 
 fn cacheable(build: &Compilation, analyzer: &Path) -> io::Result<bool> {
-    let install = build
-        .sdk
-        .parent()
-        .and_then(Path::parent)
-        .ok_or_else(|| io::Error::other("could not locate the .NET installation for the semantic cache"))?;
+    let install = build.sdk.parent().and_then(Path::parent).ok_or_else(|| {
+        io::Error::other("could not locate the .NET installation for the semantic cache")
+    })?;
     let sdk = fs::canonicalize(&build.sdk)?;
     let packs = fs::canonicalize(install.join("packs"))?;
     for path in &build.analyzers {
@@ -141,7 +145,11 @@ fn cacheable(build: &Compilation, analyzer: &Path) -> io::Result<bool> {
             && canonical
                 .file_name()
                 .is_some_and(|name| name.eq_ignore_ascii_case("RugScan.CodeFixes.dll"));
-        if canonical != analyzer && !package_code_fixes && !path.starts_with(&sdk) && !path.starts_with(&packs) {
+        if canonical != analyzer
+            && !package_code_fixes
+            && !path.starts_with(&sdk)
+            && !path.starts_with(&packs)
+        {
             return Ok(false);
         }
     }
@@ -185,7 +193,9 @@ fn signature(build: &Compilation, analyzer: &SelectedAnalyzer) -> io::Result<u64
         if path
             .file_name()
             .and_then(|name| name.to_str())
-            .is_some_and(|name| name.starts_with("Microsoft.CodeAnalysis") && name.ends_with(".dll"))
+            .is_some_and(|name| {
+                name.starts_with("Microsoft.CodeAnalysis") && name.ends_with(".dll")
+            })
         {
             paths.insert(path);
         }
@@ -244,8 +254,14 @@ fn store(build: &Compilation, path: &Path, key: u64, diagnostics: &Diagnostics) 
         .to_string_lossy();
     let staging = path.with_extension(format!("{scratch}.{context}.tmp"));
     let result = (|| {
-        let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&staging)?;
-        serde_json::to_writer(&mut file, &serde_json::json!({"key": key, "diagnostics": diagnostics}))?;
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&staging)?;
+        serde_json::to_writer(
+            &mut file,
+            &serde_json::json!({"key": key, "diagnostics": diagnostics}),
+        )?;
         file.flush()?;
         drop(file);
         fs::rename(&staging, path)
@@ -268,13 +284,20 @@ fn compile(build: &Compilation, analyzer: &SelectedAnalyzer) -> io::Result<Diagn
                 "project scans do not support nested C# compiler response files",
             ));
         }
-        if ["/noconfig", "/skipanalyzers", "/skipanalyzers+", "/skipanalyzers-"]
-            .iter()
-            .any(|option| trimmed.eq_ignore_ascii_case(option))
+        if [
+            "/noconfig",
+            "/skipanalyzers",
+            "/skipanalyzers+",
+            "/skipanalyzers-",
+        ]
+        .iter()
+        .any(|option| trimmed.eq_ignore_ascii_case(option))
         {
             continue;
         }
-        let option = trimmed.split_once(':').map(|(name, _)| name.to_ascii_lowercase());
+        let option = trimmed
+            .split_once(':')
+            .map(|(name, _)| name.to_ascii_lowercase());
         let destination = match option.as_deref() {
             Some("/out" | "/errorlog") => continue,
             Some("/refout") => Some("reference.dll"),
@@ -318,7 +341,11 @@ fn compile(build: &Compilation, analyzer: &SelectedAnalyzer) -> io::Result<Diagn
     writeln!(file, "/out:{}", quoted(&build.scratch.join(assembly))?)?;
     writeln!(file, "/errorlog:{},version=2.1", quoted(&report)?)?;
     drop(file);
-    let project_dir = build.context.project.parent().expect("absolute project path");
+    let project_dir = build
+        .context
+        .project
+        .parent()
+        .expect("absolute project path");
     let output = dotnet()
         .arg(&build.compiler)
         .arg("/noconfig")
@@ -329,7 +356,8 @@ fn compile(build: &Compilation, analyzer: &SelectedAnalyzer) -> io::Result<Diagn
     let content = match fs::read_to_string(&report) {
         Ok(content) => content,
         Err(_) if !output.status.success() => {
-            return Err(checked(output, "C# compiler", &build.context.project).expect_err("failed compiler"));
+            return Err(checked(output, "C# compiler", &build.context.project)
+                .expect_err("failed compiler"));
         }
         Err(error) => return Err(error),
     };
@@ -348,7 +376,10 @@ fn compile(build: &Compilation, analyzer: &SelectedAnalyzer) -> io::Result<Diagn
     for result in results {
         let id = required_text(result, "ruleId")?;
         let rug = RULES.contains(&id);
-        if matches!(id, "AD0001" | "AD0002" | "CS8032" | "CS8784" | "CS8785" | "CS9057") {
+        if matches!(
+            id,
+            "AD0001" | "AD0002" | "CS8032" | "CS8784" | "CS8785" | "CS9057"
+        ) {
             return Err(io::Error::other(format!(
                 "analyzer or source generator failed for {}: {}",
                 build.context.project.display(),
@@ -367,7 +398,9 @@ fn compile(build: &Compilation, analyzer: &SelectedAnalyzer) -> io::Result<Diagn
         }
     }
     if !output.status.success() && !rule_errors {
-        return Err(checked(output, "C# compiler", &build.context.project).expect_err("failed compiler"));
+        return Err(
+            checked(output, "C# compiler", &build.context.project).expect_err("failed compiler")
+        );
     }
     parse_diagnostics(run, results, build)
 }
@@ -376,10 +409,16 @@ fn quoted(path: &Path) -> io::Result<String> {
     path.to_str()
         .filter(|path| !path.contains(['"', '\r', '\n']))
         .map(|path| format!("\"{path}\""))
-        .ok_or_else(|| io::Error::other("compiler paths must be Unicode and cannot contain quotes or newlines"))
+        .ok_or_else(|| {
+            io::Error::other("compiler paths must be Unicode and cannot contain quotes or newlines")
+        })
 }
 
-fn parse_diagnostics(run: &Value, results: &[Value], build: &Compilation) -> io::Result<Diagnostics> {
+fn parse_diagnostics(
+    run: &Value,
+    results: &[Value],
+    build: &Compilation,
+) -> io::Result<Diagnostics> {
     let context = &build.context;
     let rules: Vec<_> = run["tool"]["driver"]["rules"]
         .as_array()
@@ -401,13 +440,18 @@ fn parse_diagnostics(run: &Value, results: &[Value], build: &Compilation) -> io:
             continue;
         }
         let suppressions = match result.get("suppressions") {
-            Some(value) => value.as_array()
-                .ok_or_else(|| io::Error::other("invalid C# compiler SARIF suppressions"))?.clone(),
+            Some(value) => value
+                .as_array()
+                .ok_or_else(|| io::Error::other("invalid C# compiler SARIF suppressions"))?
+                .clone(),
             None => Vec::new(),
         };
         let physical = &result["locations"][0]["physicalLocation"];
         let uri = required_text(&physical["artifactLocation"], "uri")?;
-        let path = source_path(uri, context.project.parent().expect("absolute project path"))?;
+        let path = source_path(
+            uri,
+            context.project.parent().expect("absolute project path"),
+        )?;
         let region = &physical["region"];
         let line = region["startLine"]
             .as_u64()
@@ -477,7 +521,9 @@ fn source_path(uri: &str, project_dir: &Path) -> io::Result<PathBuf> {
         if byte == b'%' {
             let digit = |byte: Option<u8>| {
                 byte.and_then(|byte| char::from(byte).to_digit(16))
-                    .ok_or_else(|| io::Error::other("invalid percent escape in compiler source URI"))
+                    .ok_or_else(|| {
+                        io::Error::other("invalid percent escape in compiler source URI")
+                    })
             };
             let high = digit(bytes.next())?;
             let low = digit(bytes.next())?;

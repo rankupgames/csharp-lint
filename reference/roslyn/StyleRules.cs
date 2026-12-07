@@ -45,7 +45,11 @@ internal static class StyleRules
         var hasReturn = IsSimpleReturn(last);
         if (hasReturn)
         {
-            do { index--; } while (index >= 0 && block.Statements[index] is LocalFunctionStatementSyntax);
+            do
+            {
+                index--;
+            }
+            while (index >= 0 && block.Statements[index] is LocalFunctionStatementSyntax);
         }
         if (index < 0 || block.Statements[index] != statement)
             return false;

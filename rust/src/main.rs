@@ -18,9 +18,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
+use config::Config;
 use rayon::prelude::*;
 use tree_sitter::{InputEdit, Node, Parser, Point, Tree};
-use config::Config;
 
 #[derive(Clone)]
 struct Finding {
@@ -39,10 +39,20 @@ struct PendingFinding {
 }
 
 const BUILD_ID: &str = concat!(
-    env!("CARGO_PKG_VERSION"), ":syntax-10:", env!("RUG_GRAMMAR_BUILD_ID"),
+    env!("CARGO_PKG_VERSION"),
+    ":syntax-10:",
+    env!("RUG_GRAMMAR_BUILD_ID"),
 );
 const RULES: [&str; 5] = ["RUG0013", "RUG1001", "RUG1003", "RUG0015", "RUG0016"];
-const HELP: &str = "Usage: rug-scan [REPORT OPTIONS] [--config FILE] [--cache FILE] [--unity-rsp-dir DIR] [PATH ...]\n       rug-scan --project FILE.csproj [--framework TFM] [BUILD OPTIONS] [REPORT OPTIONS]\n       rug-scan --solution FILE.sln|FILE.slnx [BUILD OPTIONS] [REPORT OPTIONS]\n       rug-scan --lsp [--config FILE] [--unity-rsp-dir DIR]\nReport options: --format text|json|sarif --deny-warnings --baseline FILE --show-suppressed\nBuild options: --configuration NAME --platform NAME --no-cache --clear-cache";
+const HELP: &str = concat!(
+    "Usage: rug-scan [REPORT OPTIONS] [--config FILE] [--cache FILE] ",
+    "[--unity-rsp-dir DIR] [PATH ...]\n",
+    "       rug-scan --project FILE.csproj [--framework TFM] [BUILD OPTIONS] [REPORT OPTIONS]\n",
+    "       rug-scan --solution FILE.sln|FILE.slnx [BUILD OPTIONS] [REPORT OPTIONS]\n",
+    "       rug-scan --lsp [--config FILE] [--unity-rsp-dir DIR]\n",
+    "Report options: --format text|json|sarif --deny-warnings --baseline FILE --show-suppressed\n",
+    "Build options: --configuration NAME --platform NAME --no-cache --clear-cache",
+);
 
 fn main() {
     let start = Instant::now();
@@ -74,14 +84,27 @@ fn main() {
                 show_suppressed = true;
             } else if arg == "--baseline" {
                 if baseline_path.is_some() {
-                    return Err(io::Error::new(io::ErrorKind::InvalidInput, "duplicate --baseline"));
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "duplicate --baseline",
+                    ));
                 }
-                baseline_path = Some(PathBuf::from(args.next()
-                    .filter(|arg| !arg.is_empty() && !arg.to_string_lossy().starts_with("--"))
-                    .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "--baseline requires a file"))?));
+                baseline_path = Some(PathBuf::from(
+                    args.next()
+                        .filter(|arg| !arg.is_empty() && !arg.to_string_lossy().starts_with("--"))
+                        .ok_or_else(|| {
+                            io::Error::new(
+                                io::ErrorKind::InvalidInput,
+                                "--baseline requires a file",
+                            )
+                        })?,
+                ));
             } else if arg == "--format" {
                 if format.is_some() {
-                    return Err(io::Error::new(io::ErrorKind::InvalidInput, "duplicate --format"));
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "duplicate --format",
+                    ));
                 }
                 format = Some(report::Format::parse(args.next().as_deref())?);
             } else if arg == "--lsp" {
@@ -89,25 +112,66 @@ fn main() {
             } else if arg == "--pure" {
                 // Older scripts already use this flag for native scanning.
             } else if arg == "--config" {
-                if config_path.is_some() { return Err(io::Error::new(io::ErrorKind::InvalidInput, "duplicate --config")); }
-                config_path = Some(PathBuf::from(args.next().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "--config requires a file"))?));
+                if config_path.is_some() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "duplicate --config",
+                    ));
+                }
+                config_path = Some(PathBuf::from(args.next().ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidInput, "--config requires a file")
+                })?));
             } else if arg == "--cache" {
-                if cache_path.is_some() { return Err(io::Error::new(io::ErrorKind::InvalidInput, "duplicate --cache")); }
-                cache_path = Some(PathBuf::from(args.next().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "--cache requires a file"))?));
+                if cache_path.is_some() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "duplicate --cache",
+                    ));
+                }
+                cache_path = Some(PathBuf::from(args.next().ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidInput, "--cache requires a file")
+                })?));
             } else if arg == "--unity-rsp-dir" {
-                if unity_dir.is_some() { return Err(io::Error::new(io::ErrorKind::InvalidInput, "duplicate --unity-rsp-dir")); }
-                unity_dir = Some(PathBuf::from(args.next().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "--unity-rsp-dir requires a directory"))?));
+                if unity_dir.is_some() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "duplicate --unity-rsp-dir",
+                    ));
+                }
+                unity_dir = Some(PathBuf::from(args.next().ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "--unity-rsp-dir requires a directory",
+                    )
+                })?));
             } else if project.read(&arg, &mut args)? {
             } else if arg.to_string_lossy().starts_with("--") {
-                return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("unknown option: {}", arg.to_string_lossy())));
-            } else { inputs.push(PathBuf::from(arg)); }
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("unknown option: {}", arg.to_string_lossy()),
+                ));
+            } else {
+                inputs.push(PathBuf::from(arg));
+            }
         }
         if server && (baseline_path.is_some() || show_suppressed) {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "--lsp does not accept --baseline or --show-suppressed"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "--lsp does not accept --baseline or --show-suppressed",
+            ));
         }
-        let report = report::Options::new(format.unwrap_or(report::Format::Text), baseline_path.as_deref(), show_suppressed)?;
+        let report = report::Options::new(
+            format.unwrap_or(report::Format::Text),
+            baseline_path.as_deref(),
+            show_suppressed,
+        )?;
         if let Some(selection) = project.selection()? {
-            if server || !inputs.is_empty() || cache_path.is_some() || config_path.is_some() || unity_dir.is_some() {
+            if server
+                || !inputs.is_empty()
+                || cache_path.is_some()
+                || config_path.is_some()
+                || unity_dir.is_some()
+            {
                 return Err(io::Error::new(io::ErrorKind::InvalidInput,
                     "project scans do not accept paths, --lsp, --cache, --config, or --unity-rsp-dir"));
             }
@@ -116,16 +180,31 @@ fn main() {
         let config = Config::load(config_path.as_deref())?;
         if server {
             if format.is_some() {
-                return Err(io::Error::new(io::ErrorKind::InvalidInput, "--lsp does not accept --format"));
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "--lsp does not accept --format",
+                ));
             }
             if !inputs.is_empty() || cache_path.is_some() || deny_warnings {
-                return Err(io::Error::new(io::ErrorKind::InvalidInput, "--lsp does not accept paths, --cache, or --deny-warnings"));
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "--lsp does not accept paths, --cache, or --deny-warnings",
+                ));
             }
             return lsp::run(&config, unity_dir.as_deref());
         }
-        if inputs.is_empty() { inputs.push(PathBuf::from(".")); }
-        run(&inputs, cache_path.as_deref(), unity_dir.as_deref(), &config, &report, start)
-            .map(|count| deny_warnings && count != 0)
+        if inputs.is_empty() {
+            inputs.push(PathBuf::from("."));
+        }
+        run(
+            &inputs,
+            cache_path.as_deref(),
+            unity_dir.as_deref(),
+            &config,
+            &report,
+            start,
+        )
+        .map(|count| deny_warnings && count != 0)
     })();
     match result {
         Ok(true) => std::process::exit(1),
@@ -151,17 +230,28 @@ struct Parsers {
 
 impl Syntax {
     fn new() -> Self {
-        unsafe extern "C" { fn tree_sitter_rug_c_sharp() -> *const (); }
+        unsafe extern "C" {
+            fn tree_sitter_rug_c_sharp() -> *const ();
+        }
         let primary = tree_sitter_c_sharp::LANGUAGE.into();
         // The extended grammar uses the same Tree-sitter C ABI and is linked by build.rs.
-        let recovery = unsafe { tree_sitter_language::LanguageFn::from_raw(tree_sitter_rug_c_sharp) }.into();
+        let recovery =
+            unsafe { tree_sitter_language::LanguageFn::from_raw(tree_sitter_rug_c_sharp) }.into();
         let primary_kinds = traversal::Kinds::new(&primary);
         let recovery_kinds = traversal::Kinds::new(&recovery);
-        Self { primary, primary_kinds, recovery, recovery_kinds }
+        Self {
+            primary,
+            primary_kinds,
+            recovery,
+            recovery_kinds,
+        }
     }
 
     fn parsers(&self) -> Parsers {
-        Parsers { primary: make_parser(&self.primary), recovery: None }
+        Parsers {
+            primary: make_parser(&self.primary),
+            recovery: None,
+        }
     }
 }
 
@@ -177,12 +267,21 @@ struct FileScan {
     cached: bool,
 }
 
-fn run(inputs: &[PathBuf], cache_path: Option<&Path>, unity_dir: Option<&Path>, config: &Config, report: &report::Options, start: Instant) -> io::Result<usize> {
+fn run(
+    inputs: &[PathBuf],
+    cache_path: Option<&Path>,
+    unity_dir: Option<&Path>,
+    config: &Config,
+    report: &report::Options,
+    start: Instant,
+) -> io::Result<usize> {
     let cwd = std::env::current_dir()?;
     let normalize_paths = cfg!(windows) && report.needs_evidence();
     // The syntax cache stores only active findings.
     let cache_path = cache_path.filter(|_| !report.show_suppressed);
-    let mut unity_sources = unity_dir.map(|dir| unity::load(dir, &cwd, inputs, normalize_paths)).transpose()?;
+    let mut unity_sources = unity_dir
+        .map(|dir| unity::load(dir, &cwd, inputs, normalize_paths))
+        .transpose()?;
     if normalize_paths {
         unity_sources = unity_sources.map(unity::resolve_source_paths).transpose()?;
     }
@@ -205,7 +304,10 @@ fn run(inputs: &[PathBuf], cache_path: Option<&Path>, unity_dir: Option<&Path>, 
         files.dedup();
     }
     let defines_for = |path: &Path| {
-        unity_sources.as_ref().and_then(|sources| sources.get(path)).map(|defines| defines.as_ref())
+        unity_sources
+            .as_ref()
+            .and_then(|sources| sources.get(path))
+            .map(|defines| defines.as_ref())
     };
     let syntax = Syntax::new();
     let skipped = AtomicUsize::new(0);
@@ -214,7 +316,9 @@ fn run(inputs: &[PathBuf], cache_path: Option<&Path>, unity_dir: Option<&Path>, 
     config_json.hash(&mut config_hash);
     let config_id = config_hash.finish();
     let build_id = format!("{BUILD_ID}:native:{config_id:016x}");
-    let cache = cache_path.map(|path| cache::Cache::load(path, &build_id)).transpose()?;
+    let cache = cache_path
+        .map(|path| cache::Cache::load(path, &build_id))
+        .transpose()?;
     let scans: io::Result<Vec<_>> = files
         .par_iter()
         .map_init(
@@ -228,15 +332,33 @@ fn run(inputs: &[PathBuf], cache_path: Option<&Path>, unity_dir: Option<&Path>, 
                     (_, false) => None,
                 };
                 if let (Some(cache), Some(before)) = (&cache, &before) {
-                    if let Some(findings) = cache.lookup(path, before, defines.map(|set| set.fingerprint))? {
-                        return Ok(FileScan { findings: findings.to_vec(), metadata: Some(before.clone()), cached: true });
+                    if let Some(findings) =
+                        cache.lookup(path, before, defines.map(|set| set.fingerprint))?
+                    {
+                        return Ok(FileScan {
+                            findings: findings.to_vec(),
+                            metadata: Some(before.clone()),
+                            cached: true,
+                        });
                     }
                 }
-                let findings = scan(parsers, path, &syntax, &skipped, config, defines, report.show_suppressed)?;
+                let findings = scan(
+                    parsers,
+                    path,
+                    &syntax,
+                    &skipped,
+                    config,
+                    defines,
+                    report.show_suppressed,
+                )?;
                 if let Some(before) = &before {
                     check_scan_metadata(path, before)?;
                 }
-                Ok(FileScan { findings, metadata: before, cached: false })
+                Ok(FileScan {
+                    findings,
+                    metadata: before,
+                    cached: false,
+                })
             },
         )
         .collect();
@@ -247,7 +369,12 @@ fn run(inputs: &[PathBuf], cache_path: Option<&Path>, unity_dir: Option<&Path>, 
             if scan.cached {
                 cached += 1;
             } else if let Some(metadata) = &scan.metadata {
-                cache.insert(file, metadata, defines_for(file).map(|set| set.fingerprint), scan.findings.clone())?;
+                cache.insert(
+                    file,
+                    metadata,
+                    defines_for(file).map(|set| set.fingerprint),
+                    scan.findings.clone(),
+                )?;
             }
         }
         cache.save(path, &build_id)?;
@@ -256,33 +383,55 @@ fn run(inputs: &[PathBuf], cache_path: Option<&Path>, unity_dir: Option<&Path>, 
     let count = if report.needs_evidence() {
         report::write(&mut output, report, &report_root, &files, &scans)?
     } else {
-        for (path, scan) in files.iter().zip(&scans).filter(|(_, scan)| !scan.findings.is_empty()) {
+        for (path, scan) in files
+            .iter()
+            .zip(&scans)
+            .filter(|(_, scan)| !scan.findings.is_empty())
+        {
             let relative = display_path(path, &cwd);
             for f in &scan.findings {
-                writeln!(output, "{relative}({},{}): warning {}: {}", f.line, f.col, f.rule, f.message)?;
+                writeln!(
+                    output,
+                    "{relative}({},{}): warning {}: {}",
+                    f.line, f.col, f.rule, f.message
+                )?;
             }
         }
         scans.iter().map(|scan| scan.findings.len()).sum::<usize>()
     };
     output.flush()?;
-    eprintln!("{} files, {count} findings, {} skipped, {cached} cached, {} ms", files.len(), skipped.load(Ordering::Relaxed), start.elapsed().as_millis());
+    eprintln!(
+        "{} files, {count} findings, {} skipped, {cached} cached, {} ms",
+        files.len(),
+        skipped.load(Ordering::Relaxed),
+        start.elapsed().as_millis()
+    );
     Ok(count)
 }
 
 fn check_scan_metadata(path: &Path, expected: &fs::Metadata) -> io::Result<()> {
     if !cache::same_metadata(expected, &fs::metadata(path)?)? {
-        return Err(io::Error::other(format!("file changed during scan: {}", path.display())));
+        return Err(io::Error::other(format!(
+            "file changed during scan: {}",
+            path.display()
+        )));
     }
     Ok(())
 }
 
 fn absolute_path(path: &Path, cwd: &Path) -> PathBuf {
-    let full = if path.is_absolute() { path.to_path_buf() } else { cwd.join(path) };
+    let full = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        cwd.join(path)
+    };
     let mut result = PathBuf::new();
     for part in full.components() {
         match part {
-            std::path::Component::ParentDir => { result.pop(); }
-            std::path::Component::CurDir => {},
+            std::path::Component::ParentDir => {
+                result.pop();
+            }
+            std::path::Component::CurDir => {}
             _ => result.push(part.as_os_str()),
         }
     }
@@ -306,11 +455,16 @@ fn relative_path<'a>(path: &'a Path, cwd: &Path) -> Cow<'a, Path> {
     let mut path_parts = path.components().peekable();
     let mut cwd_parts = cwd.components().peekable();
     while path_parts.peek().is_some() && path_parts.peek() == cwd_parts.peek() {
-        path_parts.next(); cwd_parts.next();
+        path_parts.next();
+        cwd_parts.next();
     }
     let mut result = PathBuf::new();
-    for _ in cwd_parts { result.push(".."); }
-    for part in path_parts { result.push(part.as_os_str()); }
+    for _ in cwd_parts {
+        result.push("..");
+    }
+    for part in path_parts {
+        result.push(part.as_os_str());
+    }
     Cow::Owned(result)
 }
 
@@ -319,16 +473,23 @@ fn collect_files(inputs: &[PathBuf], cwd: &Path) -> io::Result<Vec<PathBuf>> {
     let mut files = Vec::new();
     let mut visited = HashSet::new();
     while let Some(path) = pending.pop() {
-        if !visited.insert(path.clone()) { continue; }
+        if !visited.insert(path.clone()) {
+            continue;
+        }
         let kind = fs::symlink_metadata(&path)?.file_type();
-        if kind.is_symlink() { continue; }
+        if kind.is_symlink() {
+            continue;
+        }
         if kind.is_dir() {
             for entry in fs::read_dir(path)? {
                 let entry = entry?;
                 let kind = entry.file_type()?;
                 if kind.is_dir() {
-                    if !matches!(entry.file_name().to_str(), Some(".git" | "bin" | "obj")) { pending.push(entry.path()); }
-                } else if kind.is_file() && entry.path().extension().is_some_and(|ext| ext == "cs") {
+                    if !matches!(entry.file_name().to_str(), Some(".git" | "bin" | "obj")) {
+                        pending.push(entry.path());
+                    }
+                } else if kind.is_file() && entry.path().extension().is_some_and(|ext| ext == "cs")
+                {
                     pending.push(entry.path());
                 }
             }
@@ -339,7 +500,15 @@ fn collect_files(inputs: &[PathBuf], cwd: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(files)
 }
 
-fn scan(parsers: &mut Parsers, path: &Path, syntax: &Syntax, skipped: &AtomicUsize, config: &Config, defines: Option<&unity::Defines>, show_suppressed: bool) -> io::Result<Vec<Finding>> {
+fn scan(
+    parsers: &mut Parsers,
+    path: &Path,
+    syntax: &Syntax,
+    skipped: &AtomicUsize,
+    config: &Config,
+    defines: Option<&unity::Defines>,
+    show_suppressed: bool,
+) -> io::Result<Vec<Finding>> {
     let bytes = fs::read(path)?;
     if !may_have_findings(&bytes) {
         skipped.fetch_add(1, Ordering::Relaxed);
@@ -347,54 +516,102 @@ fn scan(parsers: &mut Parsers, path: &Path, syntax: &Syntax, skipped: &AtomicUsi
     }
     let src = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes);
     let parsed = preprocessor::preprocess(src, defines);
-    let tree = parsers.primary.parse(parsed.as_ref(), None).ok_or_else(|| io::Error::other("parse failed"))?;
-    let findings = analyze(parsers, &tree, parsed.as_ref(), src, syntax, config, None, show_suppressed);
+    let tree = parsers
+        .primary
+        .parse(parsed.as_ref(), None)
+        .ok_or_else(|| io::Error::other("parse failed"))?;
+    let findings = analyze(
+        parsers,
+        &tree,
+        parsed.as_ref(),
+        src,
+        syntax,
+        config,
+        None,
+        show_suppressed,
+    );
     Ok(cli_findings(src, findings))
 }
 
 fn analyze(
-    parsers: &mut Parsers, tree: &Tree, parsed: &[u8], source: &[u8],
-    syntax: &Syntax, config: &Config, recovery_tree: Option<&mut Option<Tree>>, show_suppressed: bool,
+    parsers: &mut Parsers,
+    tree: &Tree,
+    parsed: &[u8],
+    source: &[u8],
+    syntax: &Syntax,
+    config: &Config,
+    recovery_tree: Option<&mut Option<Tree>>,
+    show_suppressed: bool,
 ) -> Vec<PendingFinding> {
     let primary = tree.root_node();
     let parse_error = primary.has_error();
     let ambiguous_union = !parse_error && recovery::has_ambiguous_union(primary, parsed);
     let mut partial = None;
     let recovered = if parse_error || ambiguous_union {
-        let repaired = if parse_error { recovery::repair(&mut parsers.primary, tree, parsed, source).ok() } else { None };
-        repaired.map(|repair| (repair, &syntax.primary_kinds)).or_else(|| {
-            let extended_parser = parsers.recovery.get_or_insert_with(|| make_parser(&syntax.recovery));
-            let previous_recovery = recovery_tree.as_ref().and_then(|tree| tree.as_ref());
-            let extended = extended_parser.parse(parsed, previous_recovery)?;
-            if let Some(tree) = recovery_tree { *tree = Some(extended.clone()); }
-            let (resolved, suffix) = if extended.root_node().has_error() {
-                match recovery::repair(extended_parser, &extended, parsed, source) {
-                    Ok(repair) => repair,
-                    Err(rewritten) => {
-                        // Preserve modern constructs for best-effort native diagnostics.
-                        partial = Some(rewritten.unwrap_or(extended));
-                        return None;
-                    }
+        let repaired = if parse_error {
+            recovery::repair(&mut parsers.primary, tree, parsed, source).ok()
+        } else {
+            None
+        };
+        repaired
+            .map(|repair| (repair, &syntax.primary_kinds))
+            .or_else(|| {
+                let extended_parser = parsers
+                    .recovery
+                    .get_or_insert_with(|| make_parser(&syntax.recovery));
+                let previous_recovery = recovery_tree.as_ref().and_then(|tree| tree.as_ref());
+                let extended = extended_parser.parse(parsed, previous_recovery)?;
+                if let Some(tree) = recovery_tree {
+                    *tree = Some(extended.clone());
                 }
-            } else {
-                (extended, Vec::new())
-            };
-            if ambiguous_union && recovery::has_ambiguous_union(resolved.root_node(), parsed) { return None; }
-            Some(((resolved, suffix), &syntax.recovery_kinds))
-        })
+                let (resolved, suffix) = if extended.root_node().has_error() {
+                    match recovery::repair(extended_parser, &extended, parsed, source) {
+                        Ok(repair) => repair,
+                        Err(rewritten) => {
+                            // Preserve modern constructs for best-effort native diagnostics.
+                            partial = Some(rewritten.unwrap_or(extended));
+                            return None;
+                        }
+                    }
+                } else {
+                    (extended, Vec::new())
+                };
+                if ambiguous_union && recovery::has_ambiguous_union(resolved.root_node(), parsed) {
+                    return None;
+                }
+                Some(((resolved, suffix), &syntax.recovery_kinds))
+            })
     } else {
         None
     };
-    if parse_error && recovered.is_none() && !may_have_test_or_if(source) && !style::has_list_between_directives(source) {
+    if parse_error
+        && recovered.is_none()
+        && !may_have_test_or_if(source)
+        && !style::has_list_between_directives(source)
+    {
         return Vec::new();
     }
     let (root, suffix, kinds) = match &recovered {
         Some(((tree, suffix), kinds)) => (tree.root_node(), suffix.as_slice(), *kinds),
-        None => partial.as_ref().map_or((primary, &[][..], &syntax.primary_kinds),
-            |tree| (tree.root_node(), &[][..], &syntax.recovery_kinds)),
+        None => partial
+            .as_ref()
+            .map_or((primary, &[][..], &syntax.primary_kinds), |tree| {
+                (tree.root_node(), &[][..], &syntax.recovery_kinds)
+            }),
     };
-    let completed_source = if suffix.is_empty() { Cow::Borrowed(source) } else { Cow::Owned([source, suffix].concat()) };
-    traversal::scan(root, &completed_source, source.len(), kinds, config, show_suppressed)
+    let completed_source = if suffix.is_empty() {
+        Cow::Borrowed(source)
+    } else {
+        Cow::Owned([source, suffix].concat())
+    };
+    traversal::scan(
+        root,
+        &completed_source,
+        source.len(),
+        kinds,
+        config,
+        show_suppressed,
+    )
 }
 
 fn cli_findings(source: &[u8], pending: Vec<PendingFinding>) -> Vec<Finding> {
@@ -404,8 +621,17 @@ fn cli_findings(source: &[u8], pending: Vec<PendingFinding>) -> Vec<Finding> {
         for finding in pending {
             let offset = finding.byte_offset;
             let line = starts.partition_point(|&start| start <= offset) - 1;
-            let col = String::from_utf8_lossy(&source[starts[line]..offset]).encode_utf16().count() + 1;
-            findings.push(Finding { line: line + 1, col, rule: finding.rule, message: finding.message, suppression: finding.suppression });
+            let col = String::from_utf8_lossy(&source[starts[line]..offset])
+                .encode_utf16()
+                .count()
+                + 1;
+            findings.push(Finding {
+                line: line + 1,
+                col,
+                rule: finding.rule,
+                message: finding.message,
+                suppression: finding.suppression,
+            });
         }
     }
     findings.sort_by(|a, b| (a.line, a.col, a.rule).cmp(&(b.line, b.col, b.rule)));
@@ -418,20 +644,33 @@ fn identifier<'a>(node: Node, src: &'a [u8]) -> Cow<'a, str> {
 }
 
 fn add(findings: &mut Vec<PendingFinding>, node: Node, rule: &'static str, message: String) {
-    findings.push(PendingFinding { byte_offset: node.start_byte(), rule, message, suppression: None });
+    findings.push(PendingFinding {
+        byte_offset: node.start_byte(),
+        rule,
+        message,
+        suppression: None,
+    });
 }
 
 fn source_edit(old: &[u8], new: &[u8]) -> Option<InputEdit> {
     let mut start_byte = old.iter().zip(new).take_while(|(a, b)| a == b).count();
-    if start_byte == old.len() && start_byte == new.len() { return None; }
+    if start_byte == old.len() && start_byte == new.len() {
+        return None;
+    }
     // Keep edit edges on UTF-8 boundaries when two characters share leading or trailing bytes.
     let continuation = |byte: &u8| *byte & 0xc0 == 0x80;
     while start_byte > 0
-        && (old.get(start_byte).is_some_and(continuation) || new.get(start_byte).is_some_and(continuation)) {
+        && (old.get(start_byte).is_some_and(continuation)
+            || new.get(start_byte).is_some_and(continuation))
+    {
         start_byte -= 1;
     }
-    let mut suffix = old[start_byte..].iter().rev().zip(new[start_byte..].iter().rev())
-        .take_while(|(a, b)| a == b).count();
+    let mut suffix = old[start_byte..]
+        .iter()
+        .rev()
+        .zip(new[start_byte..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
     while old.get(old.len() - suffix).is_some_and(continuation) {
         suffix -= 1;
     }
@@ -439,7 +678,10 @@ fn source_edit(old: &[u8], new: &[u8]) -> Option<InputEdit> {
     let new_end_byte = new.len() - suffix;
     let start_position = advance(Point::new(0, 0), &old[..start_byte]);
     Some(InputEdit {
-        start_byte, old_end_byte, new_end_byte, start_position,
+        start_byte,
+        old_end_byte,
+        new_end_byte,
+        start_position,
         old_end_position: advance(start_position, &old[start_byte..old_end_byte]),
         new_end_position: advance(start_position, &new[start_byte..new_end_byte]),
     })
@@ -459,7 +701,13 @@ fn advance(mut point: Point, bytes: &[u8]) -> Point {
 
 fn newline_len(src: &[u8], i: usize) -> usize {
     match src[i] {
-        b'\r' => if src.get(i + 1) == Some(&b'\n') { 2 } else { 1 },
+        b'\r' => {
+            if src.get(i + 1) == Some(&b'\n') {
+                2
+            } else {
+                1
+            }
+        }
         b'\n' => 1,
         0xc2 if src.get(i + 1) == Some(&0x85) => 2,
         0xe2 if src.get(i + 1) == Some(&0x80) && matches!(src.get(i + 2), Some(0xa8 | 0xa9)) => 3,
@@ -473,7 +721,9 @@ fn line_starts(src: &[u8]) -> Vec<usize> {
     while i < src.len() {
         let n = newline_len(src, i);
         i += n.max(1);
-        if n != 0 { starts.push(i); }
+        if n != 0 {
+            starts.push(i);
+        }
     }
     starts
 }
@@ -488,8 +738,14 @@ fn word_char(byte: u8) -> bool {
 
 fn may_have_tests(src: &[u8]) -> bool {
     src.windows(2).any(|word| matches!(word, b"\\u" | b"\\U"))
-        || src.iter().position(|&byte| byte == b'[').is_some_and(|open|
-            src[open..].split(|&byte| !word_char(byte)).any(traversal::is_test_attribute))
+        || src
+            .iter()
+            .position(|&byte| byte == b'[')
+            .is_some_and(|open| {
+                src[open..]
+                    .split(|&byte| !word_char(byte))
+                    .any(traversal::is_test_attribute)
+            })
 }
 
 fn may_have_test_or_if(src: &[u8]) -> bool {
@@ -498,8 +754,13 @@ fn may_have_test_or_if(src: &[u8]) -> bool {
 
 fn may_have_if(src: &[u8]) -> bool {
     // A misplaced directive is normally trivia. Interpolation holes can still contain an if token.
-    let interpolated = || src.windows(2).any(|bytes| bytes == b"$\"") || src.windows(3).any(|bytes| bytes == b"$@\"");
-    src.windows(2).enumerate().any(|(i, word)| word == b"if" &&
-        (i == 0 || !word_char(src[i - 1])) && (i + 2 == src.len() || !word_char(src[i + 2]))
-        && (i == 0 || src[i - 1] != b'#' || interpolated()))
+    let interpolated = || {
+        src.windows(2).any(|bytes| bytes == b"$\"") || src.windows(3).any(|bytes| bytes == b"$@\"")
+    };
+    src.windows(2).enumerate().any(|(i, word)| {
+        word == b"if"
+            && (i == 0 || !word_char(src[i - 1]))
+            && (i + 2 == src.len() || !word_char(src[i + 2]))
+            && (i == 0 || src[i - 1] != b'#' || interpolated())
+    })
 }

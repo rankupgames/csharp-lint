@@ -41,7 +41,10 @@ struct Properties {
     custom_after_microsoft_common_targets: PathBuf,
 }
 
-const PROPERTIES: &str = "-getProperty:MSBuildBinPath,RoslynTargetsPath,TargetFramework,TargetFrameworks,Configuration,Platform,Language,CscToolPath,CscToolExe,CustomAfterMicrosoftCommonTargets";
+const PROPERTIES: &str = concat!(
+    "-getProperty:MSBuildBinPath,RoslynTargetsPath,TargetFramework,TargetFrameworks,",
+    "Configuration,Platform,Language,CscToolPath,CscToolExe,CustomAfterMicrosoftCommonTargets",
+);
 
 pub(super) fn collect(
     selection: &Path,
@@ -86,7 +89,12 @@ pub(super) fn collect(
             Some(requested) => vec![*declared
                 .iter()
                 .find(|framework| framework.eq_ignore_ascii_case(requested))
-                .ok_or_else(|| invalid(format!("{} does not target {requested}", project.file.display())))?],
+                .ok_or_else(|| {
+                    invalid(format!(
+                        "{} does not target {requested}",
+                        project.file.display()
+                    ))
+                })?],
             None => declared,
         };
         for framework in frameworks {
@@ -99,7 +107,11 @@ pub(super) fn collect(
             command.arg("-target:Compile").arg(PROPERTIES);
             property(&mut command, "TargetFramework", framework);
             path_property(&mut command, "CustomAfterMicrosoftCommonTargets", &capture);
-            if !outer.custom_after_microsoft_common_targets.as_os_str().is_empty() {
+            if !outer
+                .custom_after_microsoft_common_targets
+                .as_os_str()
+                .is_empty()
+            {
                 path_property(
                     &mut command,
                     "RugScanOriginalTargets",
@@ -122,9 +134,12 @@ pub(super) fn collect(
                 )));
             }
             let compiler_directory = evaluated.roslyn_targets_path.join("bincore");
-            let standard_tool_path =
-                evaluated.csc_tool_path.is_empty() || Path::new(&evaluated.csc_tool_path) == compiler_directory;
-            let standard_tool_name = matches!(evaluated.csc_tool_exe.as_str(), "" | "csc" | "csc.exe" | "csc.dll");
+            let standard_tool_path = evaluated.csc_tool_path.is_empty()
+                || Path::new(&evaluated.csc_tool_path) == compiler_directory;
+            let standard_tool_name = matches!(
+                evaluated.csc_tool_exe.as_str(),
+                "" | "csc" | "csc.exe" | "csc.dll"
+            );
             if !standard_tool_path || !standard_tool_name {
                 return Err(invalid(format!(
                     "{} overrides the SDK C# compiler",
@@ -139,7 +154,10 @@ pub(super) fn collect(
                     project.file.display()
                 )));
             }
-            let inputs = lines(&scratch.join("inputs"))?.into_iter().map(PathBuf::from).collect();
+            let inputs = lines(&scratch.join("inputs"))?
+                .into_iter()
+                .map(PathBuf::from)
+                .collect();
             let directory = project.file.parent().expect("absolute project path");
             let sources = lines(&scratch.join("sources"))?
                 .into_iter()
@@ -202,10 +220,9 @@ fn solution_projects(selection: &Path, options: &Options, work: &Path) -> io::Re
         {
             continue;
         }
-        let (configuration, platform) = context
-            .trim()
-            .split_once('|')
-            .ok_or_else(|| io::Error::other(format!("invalid MSBuild solution context: {context:?}")))?;
+        let (configuration, platform) = context.trim().split_once('|').ok_or_else(|| {
+            io::Error::other(format!("invalid MSBuild solution context: {context:?}"))
+        })?;
         projects.push(Project {
             file: canonical_file(path)?,
             configuration: Some(configuration.to_owned()),
@@ -219,15 +236,23 @@ fn solution_projects(selection: &Path, options: &Options, work: &Path) -> io::Re
     }
     projects.sort_by(|first, second| first.file.cmp(&second.file));
     projects.dedup_by(|first, second| {
-        first.file == second.file && first.configuration == second.configuration && first.platform == second.platform
+        first.file == second.file
+            && first.configuration == second.configuration
+            && first.platform == second.platform
     });
     Ok(projects)
 }
 
 fn solution_properties(command: &mut Command, selection: &Path, work: &Path) {
-    path_property(command, "RugScanSolutionContext", &work.join("solution-context.xml"));
+    path_property(
+        command,
+        "RugScanSolutionContext",
+        &work.join("solution-context.xml"),
+    );
     property(command, "BuildingSolutionFile", "true");
-    let directory = selection.parent().expect("absolute solution path has a parent");
+    let directory = selection
+        .parent()
+        .expect("absolute solution path has a parent");
     let mut solution_dir = directory.as_os_str().to_os_string();
     solution_dir.push(std::path::MAIN_SEPARATOR_STR);
     property(command, "SolutionDir", &solution_dir.to_string_lossy());
@@ -249,7 +274,11 @@ fn solution_properties(command: &mut Command, selection: &Path, work: &Path) {
 impl Project {
     fn command(&self) -> Command {
         let mut command = msbuild(&self.file);
-        set_build(&mut command, self.configuration.as_deref(), self.platform.as_deref());
+        set_build(
+            &mut command,
+            self.configuration.as_deref(),
+            self.platform.as_deref(),
+        );
         command
     }
 }
@@ -265,17 +294,18 @@ fn set_build(command: &mut Command, configuration: Option<&str>, platform: Optio
 
 fn msbuild(selection: &Path) -> Command {
     let mut command = dotnet();
-    command
-        .arg("msbuild")
-        .arg(selection)
-        .args([
-            "-nologo",
-            "-verbosity:quiet",
-            "-nodeReuse:false",
-            "-maxCpuCount:1",
-            "-property:UseSharedCompilation=false",
-        ]);
-    command.current_dir(selection.parent().expect("absolute selection path has a parent"));
+    command.arg("msbuild").arg(selection).args([
+        "-nologo",
+        "-verbosity:quiet",
+        "-nodeReuse:false",
+        "-maxCpuCount:1",
+        "-property:UseSharedCompilation=false",
+    ]);
+    command.current_dir(
+        selection
+            .parent()
+            .expect("absolute selection path has a parent"),
+    );
     command
 }
 
@@ -289,7 +319,10 @@ pub(super) fn dotnet() -> Command {
 
 pub(super) fn dotnet_error(error: io::Error) -> io::Error {
     if error.kind() == io::ErrorKind::NotFound {
-        io::Error::new(error.kind(), "project scans require dotnet and a supported SDK on PATH")
+        io::Error::new(
+            error.kind(),
+            "project scans require dotnet and a supported SDK on PATH",
+        )
     } else {
         error
     }

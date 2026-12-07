@@ -7,8 +7,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tree_sitter::Tree;
 
-use super::{absolute_path, analyze, may_have_findings,
-    preprocessor::preprocess, source_edit, unity, Config, PendingFinding, Syntax};
+use super::{
+    absolute_path, analyze, may_have_findings, preprocessor::preprocess, source_edit, unity,
+    Config, PendingFinding, Syntax,
+};
 
 struct Document {
     text: String,
@@ -85,7 +87,9 @@ enum State {
 
 pub fn run(config: &Config, unity_dir: Option<&Path>) -> io::Result<bool> {
     let cwd = std::env::current_dir()?;
-    let sources = unity_dir.map(|dir| unity::load(dir, &cwd, std::slice::from_ref(&cwd), false)).transpose()?;
+    let sources = unity_dir
+        .map(|dir| unity::load(dir, &cwd, std::slice::from_ref(&cwd), false))
+        .transpose()?;
     let syntax = Syntax::new();
     let mut parsers = syntax.parsers();
     let mut documents: HashMap<String, Document> = HashMap::new();
@@ -105,7 +109,12 @@ pub fn run(config: &Config, unity_dir: Option<&Path>) -> io::Result<bool> {
         let method = method.as_ref().and_then(Value::as_str);
         let id = message.get("id");
         if message.get("jsonrpc").and_then(Value::as_str) != Some("2.0") || method.is_none() {
-            send_error(&mut output, id.unwrap_or(&Value::Null), -32600, "Invalid request")?;
+            send_error(
+                &mut output,
+                id.unwrap_or(&Value::Null),
+                -32600,
+                "Invalid request",
+            )?;
             continue;
         }
         let method = method.expect("validated method");
@@ -113,17 +122,27 @@ pub fn run(config: &Config, unity_dir: Option<&Path>) -> io::Result<bool> {
             match (&state, method) {
                 (State::Starting, "initialize") => {
                     state = State::Running;
-                    send(&mut output, &json!({"jsonrpc": "2.0", "id": id, "result": {"capabilities": {
-                        "positionEncoding": "utf-16",
-                        "textDocumentSync": {"openClose": true, "change": 2}
-                    }}}))?;
+                    send(
+                        &mut output,
+                        &json!({"jsonrpc": "2.0", "id": id, "result": {"capabilities": {
+                            "positionEncoding": "utf-16",
+                            "textDocumentSync": {"openClose": true, "change": 2}
+                        }}}),
+                    )?;
                 }
                 (State::Running, "shutdown") => {
                     state = State::Shutdown;
-                    send(&mut output, &json!({"jsonrpc": "2.0", "id": id, "result": null}))?;
+                    send(
+                        &mut output,
+                        &json!({"jsonrpc": "2.0", "id": id, "result": null}),
+                    )?;
                 }
-                (State::Starting, _) => send_error(&mut output, id, -32002, "Server has yet to initialize")?,
-                (State::Shutdown, _) | (_, "initialize") => send_error(&mut output, id, -32600, "Invalid request")?,
+                (State::Starting, _) => {
+                    send_error(&mut output, id, -32002, "Server has yet to initialize")?
+                }
+                (State::Shutdown, _) | (_, "initialize") => {
+                    send_error(&mut output, id, -32600, "Invalid request")?
+                }
                 _ => send_error(&mut output, id, -32601, "Method not found")?,
             }
             continue;
@@ -134,20 +153,46 @@ pub fn run(config: &Config, unity_dir: Option<&Path>) -> io::Result<bool> {
         if state != State::Running {
             continue;
         }
-        let params = message.get_mut("params").map(Value::take).unwrap_or(Value::Null);
+        let params = message
+            .get_mut("params")
+            .map(Value::take)
+            .unwrap_or(Value::Null);
         let (uri, version, text) = match method {
             "textDocument/didOpen" => {
-                let Some(Open { text_document: OpenDocument { document, text } }) = parameters(params) else { continue };
+                let Some(Open {
+                    text_document: OpenDocument { document, text },
+                }) = parameters(params)
+                else {
+                    continue;
+                };
                 (document.uri, document.version, text)
             }
             "textDocument/didChange" => {
-                let Some(Changes { text_document, content_changes }) = parameters(params) else { continue };
-                let Some(document) = documents.get(&text_document.uri) else { continue };
-                if text_document.version <= document.version { continue; }
+                let Some(Changes {
+                    text_document,
+                    content_changes,
+                }) = parameters(params)
+                else {
+                    continue;
+                };
+                let Some(document) = documents.get(&text_document.uri) else {
+                    continue;
+                };
+                if text_document.version <= document.version {
+                    continue;
+                }
                 let Some(text) = apply_changes(&document.text, content_changes) else {
-                    eprintln!("rug-scan: invalid textDocument/didChange range for {}", text_document.uri);
+                    eprintln!(
+                        "rug-scan: invalid textDocument/didChange range for {}",
+                        text_document.uri
+                    );
                     documents.remove(&text_document.uri);
-                    publish(&mut output, &text_document.uri, Some(text_document.version), Vec::new())?;
+                    publish(
+                        &mut output,
+                        &text_document.uri,
+                        Some(text_document.version),
+                        Vec::new(),
+                    )?;
                     continue;
                 };
                 (text_document.uri, text_document.version, text)
@@ -162,8 +207,12 @@ pub fn run(config: &Config, unity_dir: Option<&Path>) -> io::Result<bool> {
             }
             _ => continue,
         };
-        let Some(path) = file_path(&uri, &cwd) else { continue };
-        if path.extension().is_none_or(|ext| ext != "cs") { continue; }
+        let Some(path) = file_path(&uri, &cwd) else {
+            continue;
+        };
+        if path.extension().is_none_or(|ext| ext != "cs") {
+            continue;
+        }
         let defines = match &sources {
             Some(sources) => match sources.get(&path) {
                 Some(defines) => Some(defines.as_ref()),
@@ -175,34 +224,72 @@ pub fn run(config: &Config, unity_dir: Option<&Path>) -> io::Result<bool> {
         let source = strip_bom(&text);
         let (parsed_document, findings) = if may_have_findings(source) {
             let parsed = preprocess(source, defines);
-            let (edited, mut recovery_tree) = previous.and_then(|document| {
-                let ParsedDocument { mut tree, mut recovery, preprocessed } = document.parsed?;
-                let old = preprocessed.as_deref().unwrap_or_else(|| strip_bom(&document.text));
-                if let Some(edit) = source_edit(old, &parsed) {
-                    tree.edit(&edit);
-                    if let Some(recovery) = &mut recovery { recovery.edit(&edit); }
-                }
-                Some((Some(tree), recovery))
-            }).unwrap_or_default();
-            let tree = parsers.primary.parse(parsed.as_ref(), edited.as_ref()).ok_or_else(|| io::Error::other("parse failed"))?;
-            let findings = analyze(&mut parsers, &tree, &parsed, source, &syntax, config, Some(&mut recovery_tree), false);
+            let (edited, mut recovery_tree) = previous
+                .and_then(|document| {
+                    let ParsedDocument {
+                        mut tree,
+                        mut recovery,
+                        preprocessed,
+                    } = document.parsed?;
+                    let old = preprocessed
+                        .as_deref()
+                        .unwrap_or_else(|| strip_bom(&document.text));
+                    if let Some(edit) = source_edit(old, &parsed) {
+                        tree.edit(&edit);
+                        if let Some(recovery) = &mut recovery {
+                            recovery.edit(&edit);
+                        }
+                    }
+                    Some((Some(tree), recovery))
+                })
+                .unwrap_or_default();
+            let tree = parsers
+                .primary
+                .parse(parsed.as_ref(), edited.as_ref())
+                .ok_or_else(|| io::Error::other("parse failed"))?;
+            let findings = analyze(
+                &mut parsers,
+                &tree,
+                &parsed,
+                source,
+                &syntax,
+                config,
+                Some(&mut recovery_tree),
+                false,
+            );
             let preprocessed = match parsed {
                 Cow::Owned(bytes) => Some(bytes),
                 Cow::Borrowed(_) => None,
             };
-            (Some(ParsedDocument { tree, recovery: recovery_tree, preprocessed }), findings)
+            (
+                Some(ParsedDocument {
+                    tree,
+                    recovery: recovery_tree,
+                    preprocessed,
+                }),
+                findings,
+            )
         } else {
             (None, Vec::new())
         };
         let diagnostics = diagnostics(&text, source, findings)?;
         publish(&mut output, &uri, Some(version), diagnostics)?;
-        documents.insert(uri, Document { text, version, parsed: parsed_document });
+        documents.insert(
+            uri,
+            Document {
+                text,
+                version,
+                parsed: parsed_document,
+            },
+        );
     }
     Ok(false)
 }
 
 fn parameters<T: serde::de::DeserializeOwned>(value: Value) -> Option<T> {
-    serde_json::from_value(value).map_err(|error| eprintln!("rug-scan: invalid LSP notification: {error}")).ok()
+    serde_json::from_value(value)
+        .map_err(|error| eprintln!("rug-scan: invalid LSP notification: {error}"))
+        .ok()
 }
 
 fn strip_bom(text: &str) -> &[u8] {
@@ -216,7 +303,9 @@ fn apply_changes(original: &str, changes: Vec<Change>) -> Option<String> {
             let starts = editor_lines(&text);
             let start = editor_offset(&text, &starts, &range.start)?;
             let end = editor_offset(&text, &starts, &range.end)?;
-            if start > end { return None; }
+            if start > end {
+                return None;
+            }
             text.to_mut().replace_range(start..end, &change.text);
         } else {
             text = Cow::Owned(change.text);
@@ -251,43 +340,72 @@ fn editor_offset(text: &str, starts: &[usize], position: &Position) -> Option<us
 fn utf16_offset(text: &str, character: usize) -> Option<usize> {
     let mut units = 0;
     for (offset, ch) in text.char_indices() {
-        if units == character { return Some(offset); }
+        if units == character {
+            return Some(offset);
+        }
         units += ch.len_utf16();
-        if units > character { return None; }
+        if units > character {
+            return None;
+        }
     }
     (units == character).then_some(text.len())
 }
 
-fn diagnostics(text: &str, source: &[u8], mut findings: Vec<PendingFinding>) -> io::Result<Vec<Diagnostic>> {
-    if findings.is_empty() { return Ok(Vec::new()); }
+fn diagnostics(
+    text: &str,
+    source: &[u8],
+    mut findings: Vec<PendingFinding>,
+) -> io::Result<Vec<Diagnostic>> {
+    if findings.is_empty() {
+        return Ok(Vec::new());
+    }
     let source_start = text.len() - source.len();
     let editor_lines = editor_lines(text);
     findings.sort_by_key(|finding| (finding.byte_offset, finding.rule));
-    findings.into_iter().map(|finding| {
-        let offset = finding.byte_offset + source_start;
-        if offset > text.len() || !text.is_char_boundary(offset) {
-            return Err(io::Error::other("diagnostic outside its document"));
-        }
-        let line = editor_lines.partition_point(|&start| start <= offset) - 1;
-        let character = text[editor_lines[line]..offset].encode_utf16().count();
-        let width = text[offset..].chars().next().filter(|&c| c != '\r' && c != '\n').map_or(0, char::len_utf16);
-        Ok(Diagnostic {
-            range: Range {
-                start: Position { line, character },
-                end: Position { line, character: character + width },
-            },
-            severity: 2, code: finding.rule, source: "rug-scan", message: finding.message,
+    findings
+        .into_iter()
+        .map(|finding| {
+            let offset = finding.byte_offset + source_start;
+            if offset > text.len() || !text.is_char_boundary(offset) {
+                return Err(io::Error::other("diagnostic outside its document"));
+            }
+            let line = editor_lines.partition_point(|&start| start <= offset) - 1;
+            let character = text[editor_lines[line]..offset].encode_utf16().count();
+            let width = text[offset..]
+                .chars()
+                .next()
+                .filter(|&c| c != '\r' && c != '\n')
+                .map_or(0, char::len_utf16);
+            Ok(Diagnostic {
+                range: Range {
+                    start: Position { line, character },
+                    end: Position {
+                        line,
+                        character: character + width,
+                    },
+                },
+                severity: 2,
+                code: finding.rule,
+                source: "rug-scan",
+                message: finding.message,
+            })
         })
-    }).collect()
+        .collect()
 }
 
 fn file_path(uri: &str, cwd: &Path) -> Option<PathBuf> {
     let uri = uri.strip_prefix("file://")?;
     let (host, path) = uri.split_at(uri.find('/')?);
-    if path.contains(['?', '#']) { return None; }
+    if path.contains(['?', '#']) {
+        return None;
+    }
     let path = decode_path(path)?;
     let path = if host.is_empty() || host.eq_ignore_ascii_case("localhost") {
-        if cfg!(windows) { path.strip_prefix('/')?.to_owned() } else { path }
+        if cfg!(windows) {
+            path.strip_prefix('/')?.to_owned()
+        } else {
+            path
+        }
     } else if cfg!(windows) && !host.contains(['\\', ':', '@', '?', '#']) {
         format!("//{host}{path}")
     } else {
@@ -305,8 +423,12 @@ fn decode_path(path: &str) -> Option<String> {
             let high = char::from(bytes.next()?).to_digit(16)?;
             let low = char::from(bytes.next()?).to_digit(16)?;
             (high * 16 + low) as u8
-        } else { byte };
-        if decoded == 0 { return None; }
+        } else {
+            byte
+        };
+        if decoded == 0 {
+            return None;
+        }
         result.push(decoded);
     }
     String::from_utf8(result).ok()
@@ -322,15 +444,30 @@ fn read_message(input: &mut impl BufRead) -> io::Result<Option<Vec<u8>>> {
     loop {
         line.clear();
         if headers.read_line(&mut line)? == 0 {
-            if headers.limit() == MAX_HEADERS { return Ok(None); }
+            if headers.limit() == MAX_HEADERS {
+                return Ok(None);
+            }
             return Err(invalid());
         }
-        if line == "\r\n" { break; }
-        let (name, value) = line.strip_suffix("\r\n").and_then(|line| line.split_once(':')).ok_or_else(invalid)?;
+        if line == "\r\n" {
+            break;
+        }
+        let (name, value) = line
+            .strip_suffix("\r\n")
+            .and_then(|line| line.split_once(':'))
+            .ok_or_else(invalid)?;
         if name.eq_ignore_ascii_case("Content-Length") {
-            if length.is_some() { return Err(invalid()); }
-            length = value.trim().parse::<usize>().ok().filter(|&size| size <= MAX_MESSAGE);
-            if length.is_none() { return Err(invalid()); }
+            if length.is_some() {
+                return Err(invalid());
+            }
+            length = value
+                .trim()
+                .parse::<usize>()
+                .ok()
+                .filter(|&size| size <= MAX_MESSAGE);
+            if length.is_none() {
+                return Err(invalid());
+            }
         }
     }
     let mut bytes = vec![0; length.ok_or_else(invalid)?];
@@ -346,10 +483,18 @@ fn send(output: &mut impl Write, message: &impl Serialize) -> io::Result<()> {
 }
 
 fn send_error(output: &mut impl Write, id: &Value, code: i32, message: &str) -> io::Result<()> {
-    send(output, &json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}}))
+    send(
+        output,
+        &json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}}),
+    )
 }
 
-fn publish(output: &mut impl Write, uri: &str, version: Option<i32>, diagnostics: Vec<Diagnostic>) -> io::Result<()> {
+fn publish(
+    output: &mut impl Write,
+    uri: &str,
+    version: Option<i32>,
+    diagnostics: Vec<Diagnostic>,
+) -> io::Result<()> {
     #[derive(Serialize)]
     struct Params<'a> {
         uri: &'a str,
@@ -363,9 +508,16 @@ fn publish(output: &mut impl Write, uri: &str, version: Option<i32>, diagnostics
         method: &'static str,
         params: Params<'a>,
     }
-    send(output, &Notification {
-        jsonrpc: "2.0",
-        method: "textDocument/publishDiagnostics",
-        params: Params { uri, version, diagnostics },
-    })
+    send(
+        output,
+        &Notification {
+            jsonrpc: "2.0",
+            method: "textDocument/publishDiagnostics",
+            params: Params {
+                uri,
+                version,
+                diagnostics,
+            },
+        },
+    )
 }
