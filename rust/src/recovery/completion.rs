@@ -1,5 +1,7 @@
 use tree_sitter::{Node, Parser, Tree};
 
+use crate::preprocessor::{lex, Token};
+
 use super::{has_misplaced_member, has_only_missing_delimiters, insert_delimiter, nodes, settle,
     union_return_methods, Completion, RecoveryInput};
 
@@ -35,9 +37,9 @@ pub(super) fn complete_lexical_tail(parser: &mut Parser, tree: &Tree, source: &[
 }
 
 fn complete_runaway_string(
-    parser: &mut Parser, tree: &Tree, source: &[u8], tokens: &[crate::Token],
+    parser: &mut Parser, tree: &Tree, source: &[u8], tokens: &[Token],
 ) -> Option<(Tree, Vec<u8>)> {
-    let Some(crate::Token::String { start, dollars: 1, verbatim: true, .. }) = tokens.get(1) else { return None; };
+    let Some(Token::String { start, dollars: 1, verbatim: true, .. }) = tokens.get(1) else { return None; };
     let token = tree.root_node().descendant_for_byte_range(*start, *start + 1)?;
     if token.kind() != "interpolation_start" || token.start_byte() != *start { return None; }
     let offset = unclosed_verbatim_hole(source, *start)?;
@@ -94,28 +96,28 @@ fn has_interpolation_format(mut text: &[u8]) -> bool {
     false
 }
 
-fn eof_tokens(source: &[u8]) -> Vec<crate::Token> {
-    let mut tokens = vec![crate::Token::Code { close: 0, braces: 0, parens: 0 }];
+fn eof_tokens(source: &[u8]) -> Vec<Token> {
+    let mut tokens = vec![Token::Code { close: 0, braces: 0, parens: 0 }];
     let mut start = 0;
     for end in 0..source.len() {
         let newline = crate::newline_len(source, end);
         if newline == 0 || end < start { continue; }
-        crate::lex(&source[start..end + newline], start, &mut tokens);
+        lex(&source[start..end + newline], start, &mut tokens);
         start = end + newline;
     }
-    crate::lex(&source[start..], start, &mut tokens);
+    lex(&source[start..], start, &mut tokens);
     tokens
 }
 
 fn finish_lexical_tail(
-    parser: &mut Parser, source: &[u8], tokens: &[crate::Token], previous: (&Tree, &[u8]),
+    parser: &mut Parser, source: &[u8], tokens: &[Token], previous: (&Tree, &[u8]),
 ) -> Option<(Tree, Vec<u8>)> {
     let mut suffix = Vec::new();
     let last = source.trim_ascii_end().last().copied();
     for token in tokens.iter().copied().skip(1).rev() {
         match token {
-            crate::Token::Comment => suffix.extend_from_slice(b"*/"),
-            crate::Token::String { quotes, verbatim, multiline, .. } => {
+            Token::Comment => suffix.extend_from_slice(b"*/"),
+            Token::String { quotes, verbatim, multiline, .. } => {
                 if multiline { suffix.push(b'\n'); }
                 if quotes == 1 && !verbatim && suffix.is_empty()
                     && source.iter().rev().take_while(|&&byte| byte == b'\\').count() % 2 != 0
@@ -124,7 +126,7 @@ fn finish_lexical_tail(
                 }
                 suffix.resize(suffix.len() + quotes, b'"');
             }
-            crate::Token::Code { close, braces, parens } => {
+            Token::Code { close, braces, parens } => {
                 if suffix.is_empty() && matches!(last, Some(b'{' | b'.' | b'(')) {
                     suffix.extend_from_slice(b"_missing");
                 }

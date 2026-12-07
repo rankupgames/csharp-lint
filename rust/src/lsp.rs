@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use tree_sitter::Tree;
 
 use super::{absolute_path, analyze, may_have_findings,
-    preprocess, source_edit, unity, Config, PendingFinding, Syntax};
+    preprocessor::preprocess, source_edit, unity, Config, PendingFinding, Syntax};
 
 struct Document {
     text: String,
