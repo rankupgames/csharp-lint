@@ -1,20 +1,20 @@
 # rug-csharp-lint
 
-`rug-scan` checks C# for nested conditions, wrapped lists, and weak tests. Path scans and editor diagnostics run without .NET. The optional Roslyn analyzer runs with the compiler.
+`rug-scan` checks C# for nested conditions, explicit `global::` qualifiers, wrapped lists, and weak tests. Path scans and editor diagnostics run without .NET. The optional Roslyn analyzer runs with the compiler.
 
 ## Install
 
-Download the v1.1.0 archive and its matching checksum for your platform. [GitHub release](https://github.com/rankupgames/csharp-lint/releases/tag/v1.1.0)
+Download the v1.2.0 archive and its matching checksum for your platform. [GitHub release](https://github.com/rankupgames/csharp-lint/releases/tag/v1.2.0)
 
 | Platform | Archive |
 |---|---|
-| Linux x64 (glibc) | `rug-scan-1.1.0-linux-x64.tar.gz` |
-| Windows x64 | `rug-scan-1.1.0-win-x64.tar.gz` |
+| Linux x64 (glibc) | `rug-scan-1.2.0-linux-x64.tar.gz` |
+| Windows x64 | `rug-scan-1.2.0-win-x64.tar.gz` |
 
 ```sh
 set -eu
 
-version=1.1.0
+version=1.2.0
 install_dir="rug-scan-$version-linux-x64"
 archive="$install_dir.tar.gz"
 
@@ -26,7 +26,7 @@ rug-scan --version
 ```
 
 ```powershell
-$version = '1.1.0'
+$version = '1.2.0'
 $installDirectory = "rug-scan-$version-win-x64"
 $archive = "$installDirectory.tar.gz"
 
