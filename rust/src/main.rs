@@ -586,11 +586,11 @@ fn analyze(
     } else {
         None
     };
-    let only_global_qualifiers = parse_error
+    let qualifier_findings_only = parse_error
         && recovered.is_none()
         && !may_have_test_or_if(source)
         && !style::has_list_between_directives(source);
-    if only_global_qualifiers && !may_have_global_qualifier(source) {
+    if qualifier_findings_only && !may_have_global_qualifier(source) {
         return Vec::new();
     }
     let (root, suffix, kinds) = match &recovered {
@@ -614,7 +614,7 @@ fn analyze(
         config,
         show_suppressed,
     );
-    if only_global_qualifiers {
+    if qualifier_findings_only {
         findings.retain(|finding| finding.rule == "RUG0017");
     }
     findings

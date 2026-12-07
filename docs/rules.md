@@ -13,7 +13,7 @@ Each diff shows how to change flagged code. A `-` marks a removal. A `+` marks a
 
 Native rules run at warning severity. Use a [source suppression](usage.md#suppression) for RUG1001 and a [reviewed baseline](usage.md#reviewed-baselines) for other accepted findings.
 
-RUG0017 and RUG0018 are available in builds from this checkout.
+RUG0017 and RUG0018 require rug-scan 1.2.0 or later.
 
 | ID | Message |
 |---|---|
