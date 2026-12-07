@@ -13,6 +13,7 @@ pub struct Kinds {
     attribute: u16,
     if_statement: u16,
     lists: [u16; 2],
+    attribute_arguments: u16,
     lambda: u16,
     anonymous: u16,
     local_function: u16,
@@ -29,6 +30,7 @@ pub struct Kinds {
     comment: u16,
     alternative: NonZeroU16,
     body: NonZeroU16,
+    alias_name: NonZeroU16,
     name: NonZeroU16,
     function: NonZeroU16,
     expression: NonZeroU16,
@@ -55,6 +57,7 @@ impl Kinds {
             if_statement: kind("if_statement"),
             lambda: kind("lambda_expression"),
             lists: [kind("argument_list"), kind("parameter_list")],
+            attribute_arguments: kind("attribute_argument_list"),
             anonymous: kind("anonymous_method_expression"),
             local_function: kind("local_function_statement"),
             file_namespace: kind("file_scoped_namespace_declaration"),
@@ -70,6 +73,7 @@ impl Kinds {
             comment: kind("comment"),
             alternative: field("alternative"),
             body: field("body"),
+            alias_name: field("alias"),
             name: field("name"),
             function: field("function"),
             expression: field("expression"),
@@ -172,16 +176,32 @@ pub fn scan(
                         "use a guard clause to reduce nesting".to_owned(),
                     );
                 }
-            } else if kinds.lists.contains(&kind) {
+            } else if kind == kinds.alias && !node.has_error() && node.end_byte() <= source_len {
+                if let Some(alias) = node.child_by_field_id(kinds.alias_name.get()) {
+                    if &src[alias.byte_range()] == b"global"
+                        && (!incomplete || !using_after_unterminated_extern_alias(node))
+                    {
+                        add(
+                            &mut findings,
+                            alias,
+                            "RUG0017",
+                            "use a namespace or type name without global::".to_owned(),
+                        );
+                    }
+                }
+            } else if kinds.lists.contains(&kind) || kind == kinds.attribute_arguments {
                 if node.end_byte() <= source_len
                     && style::fits_on_one_line(node, &src[..source_len])
                 {
-                    add(
-                        &mut findings,
-                        node,
-                        "RUG0016",
-                        "keep this list on one line (120 columns)".to_owned(),
-                    );
+                    let (rule, message) = if kind == kinds.attribute_arguments {
+                        (
+                            "RUG0018",
+                            "keep these attribute arguments on one line (120 columns)",
+                        )
+                    } else {
+                        ("RUG0016", "keep this list on one line (120 columns)")
+                    };
+                    add(&mut findings, node, rule, message.to_owned());
                 }
             } else if kind == kinds.method {
                 if trailing_else_if == Some(node) {
@@ -382,6 +402,27 @@ fn analysis_kind(node: Node, kinds: &Kinds, file_namespace: bool) -> u16 {
     } else {
         kind
     }
+}
+
+fn using_after_unterminated_extern_alias(node: Node) -> bool {
+    // Roslyn parses an unterminated extern alias as a statement and skips the following usings.
+    std::iter::successors(node.parent(), Node::parent)
+        .find(|ancestor| ancestor.kind() == "using_directive")
+        .is_some_and(|directive| {
+            std::iter::successors(directive.prev_named_sibling(), Node::prev_named_sibling)
+                .take_while(|sibling| {
+                    matches!(
+                        sibling.kind(),
+                        "extern_alias_directive" | "using_directive" | "comment"
+                    )
+                })
+                .any(|sibling| {
+                    sibling.kind() == "extern_alias_directive"
+                        && sibling
+                            .child(sibling.child_count().saturating_sub(1) as u32)
+                            .is_some_and(|token| token.kind() == ";" && token.is_missing())
+                })
+        })
 }
 
 fn inside_skipped_member(node: Node, src: &[u8]) -> bool {

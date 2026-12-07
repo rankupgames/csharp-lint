@@ -1,10 +1,10 @@
 # Rules
 
-The project emits 19 diagnostic IDs from two tools.
+The project emits 21 diagnostic IDs from two tools.
 
 | Tool | Runs in | IDs |
 |---|---|---|
-| Native scanner `rug-scan` | Path scans and `--lsp`. No .NET needed. | RUG0013, RUG0015, RUG0016, RUG1001, RUG1003 |
+| Native scanner `rug-scan` | Path scans and `--lsp`. No .NET needed. | RUG0013, RUG0015–RUG0018, RUG1001, RUG1003 |
 | Roslyn package `RugScan.Analyzers` | The compiler, the IDE, and `rug-scan --project` or `--solution` | RUG0001–RUG0012, RUG0014, RUG1009 |
 
 Each diff shows how to change flagged code. A `-` marks a removal. A `+` marks an addition.
@@ -13,11 +13,15 @@ Each diff shows how to change flagged code. A `-` marks a removal. A `+` marks a
 
 Native rules run at warning severity. Use a [source suppression](usage.md#suppression) for RUG1001 and a [reviewed baseline](usage.md#reviewed-baselines) for other accepted findings.
 
+RUG0017 and RUG0018 are available in builds from this checkout.
+
 | ID | Message |
 |---|---|
 | [RUG0013](#rug0013) | `if nesting depth N exceeds 2; return early` |
 | [RUG0015](#rug0015) | `use a guard clause to reduce nesting` |
 | [RUG0016](#rug0016) | `keep this list on one line (120 columns)` |
+| [RUG0017](#rug0017) | `use a namespace or type name without global::` |
+| [RUG0018](#rug0018) | `keep these attribute arguments on one line (120 columns)` |
 | [RUG1001](#rug1001) | `test 'NAME' has no assertion` |
 | [RUG1003](#rug1003) | `test 'NAME' waits on a fixed delay; await a condition` |
 
@@ -91,6 +95,31 @@ A wrapped argument or parameter list fits on one line. The finding is at the ope
 
 - The joined line must stay within 120 columns. Tabs count as four columns.
 - Leave lists multiline when they exceed the limit, have a multiline item, or contain a comment or directive between items.
+
+### RUG0017
+
+A name uses the explicit `global::` qualifier.
+
+```diff
+- await (peer?.Ready() ?? global::System.Threading.Tasks.Task.CompletedTask);
++ await (peer?.Ready() ?? System.Threading.Tasks.Task.CompletedTask);
+```
+
+Use `Task.CompletedTask` when the framework type is in scope. Use a named using alias to resolve a name collision.
+
+### RUG0018
+
+A wrapped attribute argument list fits on one line.
+
+```diff
+- [SuppressMessage(
+-     "Testing",
+-     "RUG1009",
+-     Justification = "The fixture compares two reads by design.")]
++ [SuppressMessage("Testing", "RUG1009", Justification = "The fixture compares two reads by design.")]
+```
+
+The full line, including the attribute name and brackets, must fit within 120 columns. Comments, directives, and multiline arguments keep the list wrapped.
 
 ### RUG1001
 
@@ -311,12 +340,15 @@ The rule recognizes framework tasks, including `ValueTask` from `System.Threadin
 - For ordinary calls, the rule checks synchronous methods called from synchronous bodies. It also checks null-conditional calls in async bodies.
 - Return, await, or pass the task to its owner. Use `_ =` when discarding it is deliberate.
 - Code fix: "Await the completed task". It applies to a null-conditional call at the start of an async body when the method returns a completed core-library task.
+- The fix selects a name that resolves to the framework property. It tries `Task.CompletedTask` first, followed by `System.Threading.Tasks.Task.CompletedTask`.
 
 ```diff
+  using System.Threading.Tasks;
+
   static async Task ConditionalAsync(Peer? peer)
   {
 -     peer?.Ready();
-+     await (peer?.Ready() ?? global::System.Threading.Tasks.Task.CompletedTask);
++     await (peer?.Ready() ?? Task.CompletedTask);
   }
 ```
 
@@ -362,10 +394,7 @@ A suppression of a package rule has no reason.
 
 ```diff
 - [SuppressMessage("Testing", "RUG1009")]
-+ [SuppressMessage(
-+     "Testing",
-+     "RUG1009",
-+     Justification = "The fixture compares two reads by design.")]
++ [SuppressMessage("Testing", "RUG1009", Justification = "The fixture compares two reads by design.")]
   static void Compare()
   {
   }

@@ -60,10 +60,25 @@ public sealed class CompoundDecisionCodeFix : CodeFixProvider
             }
 
             var name = AvailableName(model, scope, statement.SpanStart);
-            var typeFormat = SymbolDisplayFormat.FullyQualifiedFormat.AddMiscellaneousOptions(
+            var typeFormat = SymbolDisplayFormat.MinimallyQualifiedFormat.AddMiscellaneousOptions(
                 SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier);
-            var parameters = inputs.Select(input => SyntaxFactory.Parameter(input.Name)
-                .WithType(SyntaxFactory.ParseTypeName(input.Type.ToDisplayString(typeFormat))));
+            var parameters = new List<ParameterSyntax>(inputs.Count);
+            foreach (var input in inputs)
+            {
+                var type = SyntaxFactory.ParseTypeName(input.Type.ToMinimalDisplayString(model, statement.SpanStart, typeFormat));
+                var binding = model.GetSpeculativeTypeInfo(statement.SpanStart, type, SpeculativeBindingOption.BindAsTypeOrNamespace);
+                if (!SymbolEqualityComparer.Default.Equals(binding.Type, input.Type) ||
+                    type.DescendantNodesAndSelf().Any(node => node is AliasQualifiedNameSyntax { Alias.Identifier.Text: "global" }))
+                {
+                    break;
+                }
+                parameters.Add(SyntaxFactory.Parameter(input.Name).WithType(type));
+            }
+            if (parameters.Count != inputs.Count)
+            {
+                continue;
+            }
+
             var predicate = SyntaxFactory.LocalFunctionStatement(
                     SyntaxFactory.PredefinedType(SyntaxFactory.Token(SyntaxKind.BoolKeyword)),
                     SyntaxFactory.Identifier(name).WithAdditionalAnnotations(RenameAnnotation.Create()))

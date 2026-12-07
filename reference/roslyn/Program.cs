@@ -196,7 +196,8 @@ internal static class Program
             if ((i == 0 || !WordChar(source[i - 1])) && (i + 2 == source.Length || !WordChar(source[i + 2])))
                 return true;
         }
-        return source.Contains('(') && StyleRules.HasListBreak(source);
+        return source.Contains('(') && StyleRules.HasListBreak(source) ||
+            source.Contains("::", StringComparison.Ordinal) && source.Contains("global", StringComparison.Ordinal);
     }
 
     private static bool WordChar(char value) =>
@@ -230,10 +231,20 @@ internal static class Program
         var lines = tree.GetText().Lines;
         foreach (var node in root.DescendantNodes())
         {
-            if (node is ArgumentListSyntax or ParameterListSyntax)
+            if (node is AliasQualifiedNameSyntax { Alias.Identifier.Text: "global", ContainsDiagnostics: false } qualified)
+            {
+                Report(qualified.Alias.SpanStart, "RUG0017", "use a namespace or type name without global::");
+                continue;
+            }
+            if (node is ArgumentListSyntax or ParameterListSyntax or AttributeArgumentListSyntax)
             {
                 if (StyleRules.FitsOnOneLine(node, source, lines))
-                    Report(node.SpanStart, "RUG0016", "keep this list on one line (120 columns)");
+                {
+                    if (node is AttributeArgumentListSyntax)
+                        Report(node.SpanStart, "RUG0018", "keep these attribute arguments on one line (120 columns)");
+                    else
+                        Report(node.SpanStart, "RUG0016", "keep this list on one line (120 columns)");
+                }
                 continue;
             }
             if (node is not IfStatementSyntax statement)

@@ -1,6 +1,6 @@
 internal static class AwaitTaskCases
 {
-    private const string CompletedTask = "global::System.Threading.Tasks.Task.CompletedTask";
+    private const string CompletedTask = "Task.CompletedTask";
 
     internal static Case[] All { get; } =
     [
@@ -28,6 +28,34 @@ internal static class AwaitTaskCases
                 return absent.IsCompletedSuccessfully && present.IsCompletedSuccessfully && reads == 1 ? "value" : "changed";
             }
             """, "peer?.Ready()", CompletedTask),
+
+        Completed("shadowed Task name uses the framework namespace", """
+            static class Task
+            {
+                public static System.Threading.Tasks.Task CompletedTask =>
+                    throw new System.InvalidOperationException();
+            }
+            sealed class Peer
+            {
+                public System.Threading.Tasks.Task Ready() => System.Threading.Tasks.Task.CompletedTask;
+            }
+            static async System.Threading.Tasks.Task Observe(Peer? peer)
+            {
+                peer?.Ready();
+            }
+            public static string Run() => Observe(null).IsCompletedSuccessfully ? "value" : "changed";
+            """, "peer?.Ready()", "System.Threading.Tasks.Task.CompletedTask"),
+
+        new Case("both accepted Task names are shadowed", """
+            sealed class Task { }
+            sealed class System { }
+            sealed class Peer { public FrameworkTask Ready() => FrameworkTask.CompletedTask; }
+            static async FrameworkTask Observe(Peer? peer)
+            {
+                peer?.Ready();
+            }
+            public static string Run() => Observe(null).IsCompletedSuccessfully ? "value" : "changed";
+            """, Rule: "RUG0009", AdditionalSource: "global using FrameworkTask = System.Threading.Tasks.Task;"),
 
         Completed("completed generic ValueTask", """
             sealed class Peer { public ValueTask<int> Ready() => ValueTask.FromResult(1); }

@@ -710,7 +710,7 @@ fn close_member_scope(
                             && block
                                 .named_child(0)
                                 .is_some_and(|statement| statement.kind() == "return_statement")
-                            && !super::may_have_findings(
+                            && !super::may_have_test_if_or_list(
                                 &source[block.start_byte()..block.end_byte() - 1],
                             );
                     }

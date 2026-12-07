@@ -61,7 +61,7 @@ for ((i = 1; i <= runs; i++)); do
 done
 cat "$tmp/csharp-summary" "$tmp/rust-summary" "$tmp/cold-summary" "$tmp/warm-summary"
 echo "Roslyn and native cold, warm and no-cache outputs are byte-identical"
-for rule in RUG0013 RUG0015 RUG0016 RUG1001 RUG1003; do
+for rule in RUG0013 RUG0015 RUG0016 RUG0017 RUG0018 RUG1001 RUG1003; do
     printf '%s\t%s\n' "$rule" "$(awk -v rule="$rule" 'index($0, "): warning " rule ": ") {count++} END {print count+0}' "$tmp/csharp-corpus")"
 done
 

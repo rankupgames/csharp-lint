@@ -39,7 +39,7 @@ internal static class DecisionCases
             }
             public static string Run() => !Decide(false, null!, true) && Decide(true, new Plan(), true) ? "value" : "changed";
             """, "ready && plan.Paid && open", "ShouldProceed(ready, plan, open)",
-            "static bool ShouldProceed(bool ready, global::Probe.Plan plan, bool open) => ready && plan.Paid && open;"),
+            "static bool ShouldProceed(bool ready, Plan plan, bool open) => ready && plan.Paid && open;"),
 
         new Case("body relies on nullable flow from the original decision", """
             sealed class Plan { public bool Paid { get; } = true; public string Label { get; } = "value"; }

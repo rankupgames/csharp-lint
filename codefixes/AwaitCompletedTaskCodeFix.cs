@@ -56,9 +56,14 @@ public sealed class AwaitCompletedTaskCodeFix : CodeFixProvider
                 continue;
             }
 
-            var fallback = valueTask
+            ExpressionSyntax? fallback = valueTask
                 ? SyntaxFactory.LiteralExpression(SyntaxKind.DefaultLiteralExpression, SyntaxFactory.Token(SyntaxKind.DefaultKeyword))
-                : SyntaxFactory.ParseExpression("global::" + TasksNamespace + "Task.CompletedTask");
+                : BindCompletedTaskReference(model, access.SpanStart);
+            if (fallback is null)
+            {
+                continue;
+            }
+
             var coalesce = SyntaxFactory.BinaryExpression(SyntaxKind.CoalesceExpression, access.WithoutTrivia(),
                 SyntaxFactory.Token(SyntaxKind.QuestionQuestionToken)
                     .WithLeadingTrivia(SyntaxFactory.Space).WithTrailingTrivia(SyntaxFactory.Space),
@@ -112,6 +117,28 @@ public sealed class AwaitCompletedTaskCodeFix : CodeFixProvider
         return (valueTask || name is "Task" or "Task`1") &&
                SymbolEqualityComparer.Default.Equals(named.OriginalDefinition,
                    GetFrameworkTaskType(compilation, name));
+    }
+
+    private static ExpressionSyntax? BindCompletedTaskReference(SemanticModel model, int position)
+    {
+        INamedTypeSymbol? task = GetFrameworkTaskType(model.Compilation, "Task");
+        if (task is null)
+        {
+            return null;
+        }
+
+        foreach (string name in new[] { "Task.CompletedTask", TasksNamespace + "Task.CompletedTask" })
+        {
+            ExpressionSyntax expression = SyntaxFactory.ParseExpression(name);
+            SymbolInfo binding = model
+                .GetSpeculativeSymbolInfo(position, expression, SpeculativeBindingOption.BindAsExpression);
+            if (binding.Symbol is IPropertySymbol { Name: "CompletedTask", IsStatic: true } property &&
+                SymbolEqualityComparer.Default.Equals(property.ContainingType, task))
+            {
+                return expression;
+            }
+        }
+        return null;
     }
 
     private static INamedTypeSymbol? GetFrameworkTaskType(Compilation compilation, string name)

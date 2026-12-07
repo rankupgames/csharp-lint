@@ -7,9 +7,11 @@ fixtures/cases/Assertions.cs(14,10): warning RUG1001: test 'MethodMissing' has n
 fixtures/cases/Assertions.cs(16,10): warning RUG1001: test 'DataMissing' has no assertion
 fixtures/cases/Assertions.cs(18,10): warning RUG1001: test 'QualifiedMissing' has no assertion
 fixtures/cases/Assertions.cs(20,10): warning RUG1001: test 'SuffixMissing' has no assertion
+fixtures/cases/Assertions.cs(21,6): warning RUG0017: use a namespace or type name without global::
 fixtures/cases/Assertions.cs(22,10): warning RUG1001: test 'AliasMissing' has no assertion
 fixtures/cases/Assertions.cs(24,10): warning RUG1001: test 'EscapedMissing' has no assertion
 fixtures/cases/Assertions.cs(26,10): warning RUG1001: test 'GenericMissing' has no assertion
+fixtures/cases/Assertions.cs(29,12): warning RUG0017: use a namespace or type name without global::
 fixtures/cases/Assertions.cs(52,10): warning RUG1001: test 'TextOnly' has no assertion
 fixtures/cases/Assertions.cs(54,10): warning RUG1001: test 'WrongCase' has no assertion
 fixtures/cases/Assertions.cs(56,10): warning RUG1001: test 'WrongSuffix' has no assertion
@@ -37,6 +39,7 @@ fixtures/cases/Crlf.cs(4,22): warning RUG1003: test 'Missing' waits on a fixed d
 fixtures/cases/Crlf.cs(5,37): warning RUG0013: if nesting depth 3 exceeds 2; return early
 fixtures/cases/Delays.cs(7,9): warning RUG1003: test 'Fixed' waits on a fixed delay; await a condition
 fixtures/cases/Delays.cs(8,9): warning RUG1003: test 'Fixed' waits on a fixed delay; await a condition
+fixtures/cases/Delays.cs(9,9): warning RUG0017: use a namespace or type name without global::
 fixtures/cases/Delays.cs(9,9): warning RUG1003: test 'Fixed' waits on a fixed delay; await a condition
 fixtures/cases/Delays.cs(10,9): warning RUG1003: test 'Fixed' waits on a fixed delay; await a condition
 fixtures/cases/Delays.cs(11,9): warning RUG1003: test 'Fixed' waits on a fixed delay; await a condition
@@ -94,6 +97,10 @@ fixtures/cases/Preprocessor.cs(14,9): warning RUG1003: test 'Active' waits on a 
 fixtures/cases/Preprocessor.cs(22,35): warning RUG1003: test 'ElifActive' waits on a fixed delay; await a condition
 fixtures/cases/Preprocessor.cs(39,10): warning RUG1001: test 'NestedActive' has no assertion
 fixtures/cases/Preprocessor.cs(39,41): warning RUG0013: if nesting depth 3 exceeds 2; return early
+fixtures/cases/QualificationAndAttributes.cs(5,16): warning RUG0017: use a namespace or type name without global::
+fixtures/cases/QualificationAndAttributes.cs(15,21): warning RUG0018: keep these attribute arguments on one line (120 columns)
+fixtures/cases/QualificationAndAttributes.cs(19,12): warning RUG0017: use a namespace or type name without global::
+fixtures/cases/QualificationAndAttributes.cs(20,9): warning RUG0017: use a namespace or type name without global::
 fixtures/cases/Recovery.cs(7,10): warning RUG1001: test 'ConfiguredRecovery' has no assertion
 fixtures/cases/Style.cs(9,9): warning RUG0015: use a guard clause to reduce nesting
 fixtures/cases/Style.cs(16,13): warning RUG0015: use a guard clause to reduce nesting
@@ -132,5 +139,6 @@ fixtures/cases/Unicode.cs(6,55): warning RUG0013: if nesting depth 3 exceeds 2; 
 fixtures/cases/UnionLambda.cs(10,17): warning RUG1001: test 'MissingAfterLambda' has no assertion
 fixtures/cases/UnionLambda.cs(10,41): warning RUG1003: test 'MissingAfterLambda' waits on a fixed delay; await a condition
 fixtures/cases/UnityTests.cs(4,43): warning RUG1001: test 'MissingAssertion' has no assertion
+fixtures/cases/UnityTests.cs(6,6): warning RUG0017: use a namespace or type name without global::
 fixtures/cases/UnityTests.cs(9,9): warning RUG1003: test 'FixedDelay' waits on a fixed delay; await a condition
 fixtures/cases/WrappedOnly.cs(5,13): warning RUG0016: keep this list on one line (120 columns)

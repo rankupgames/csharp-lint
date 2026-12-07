@@ -249,6 +249,8 @@ pub(super) fn write(
             "RUG0013" => "Use an early return or extract a decision to limit if nesting to two levels.",
             "RUG0015" => "Use a guard clause to reduce unnecessary nesting at the end of a block.",
             "RUG0016" => "Keep argument and parameter lists on one line when they fit within 120 columns.",
+            "RUG0017" => "Use a namespace or type name without the global:: qualifier. Resolve name collisions with a using alias.",
+            "RUG0018" => "Keep attribute arguments on one line when the full line fits within 120 columns.",
             "RUG1001" => "Assert the behavior under test or record why an assertion is unnecessary.",
             "RUG1003" => "Await a condition or completion signal instead of a fixed delay in a test.",
             _ => unreachable!("rule help is required for every rule"),

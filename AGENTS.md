@@ -1,6 +1,6 @@
 # rug-csharp-lint
 
-The Rust scanner ships as `rug-scan` for command-line scans and diagnostics over LSP. The Roslyn scanner serves as the reference for the five shipped syntax rules. Keep their diagnostics byte-identical on the shared fixtures and pinned corpora.
+The Rust scanner ships as `rug-scan` for command-line scans and diagnostics over LSP. The Roslyn scanner serves as the reference for the native syntax rules. Keep their diagnostics byte-identical on the shared fixtures and pinned corpora.
 
 - `rust/src/main.rs` owns CLI dispatch and connects the parsers, scanner, cache, and editor server.
 - `rust/src/recovery/` owns malformed-source recovery. Its entry point selects a repair and keeps repair order stable. `rewrite.rs` handles byte-preserving rewrites. `completion.rs` handles incomplete tokens and lists at the end of a buffer.

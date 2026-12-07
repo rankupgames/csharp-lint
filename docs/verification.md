@@ -28,7 +28,7 @@ flowchart TD
 | Check | Evidence |
 | --- | --- |
 | Archive | Verify the SHA-256 checksum, platform, file layout, and installed command. |
-| Syntax | Match all five native rules against the Roslyn reference. Compare default, configured, suppressed, cold, warm, and uncached findings where applicable. |
+| Syntax | Match the native rules against the Roslyn reference. Compare default, configured, suppressed, cold, warm, and uncached findings where applicable. |
 | Unity | Verify `.rsp` source selection, assembly defines, and selective cache invalidation. |
 | Editor diagnostics | Compare CLI and stdio LSP findings. Exercise unsaved documents, edit versions, UTF-16 positions, malformed buffers, and Unity defines. |
 | Structured output | Compare text, JSON, and SARIF. Check ordering across worker counts, mapped source positions, compiler-source evidence, and fingerprints after unrelated line edits. Validate staged SARIF against the OASIS schema. Download both reports from the Uplink Core Jenkins check and compare finding counts by rule. |

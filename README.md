@@ -66,7 +66,7 @@ Add `--deny-warnings` to fail CI when findings remain.
 
 | Page | Contents |
 |---|---|
-| [Rules](docs/rules.md) | All 19 diagnostics with before-and-after C# examples |
+| [Rules](docs/rules.md) | All scanner and analyzer diagnostics with before-and-after C# examples |
 | [Usage](docs/usage.md) | CLI, CI, Unity, and editor setup |
 | [Roslyn analyzers](analyzers/README.md) | Package installation, severity profiles, and test review |
 | [Development](docs/development.md) | Build, verification, benchmarks, and grammar |

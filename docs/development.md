@@ -43,7 +43,7 @@ Editor latency from edit to diagnostics, 95th percentile in milliseconds:
 - Native timings use LSP stdio from `didChange` to `publishDiagnostics`. The warm Roslyn reference receives source buffers over JSON lines.
 - Load: one edit at a time. The order of the three processes rotates for each edit.
 
-Both scanners produced the same 53,693 warnings over 42,755 files with each scanner cache mode. Diagnostics also matched for all 3,420 timed edits. The shared contract records 136 warnings in 24 fixture files.
+Both scanners produced the same 53,693 warnings over 42,755 files with each scanner cache mode. Diagnostics also matched for all 3,420 timed edits. The fixture contract at that revision recorded 136 warnings in 24 files.
 
 Corpus revisions: dotnet/roslyn `98b902d2`, dotnet/aspnetcore `77e4202b`, abpframework/abp `365c1b49`, bitwarden/server `8730608c`.
 

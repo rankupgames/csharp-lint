@@ -40,10 +40,12 @@ struct PendingFinding {
 
 const BUILD_ID: &str = concat!(
     env!("CARGO_PKG_VERSION"),
-    ":syntax-10:",
+    ":syntax-11:",
     env!("RUG_GRAMMAR_BUILD_ID"),
 );
-const RULES: [&str; 5] = ["RUG0013", "RUG1001", "RUG1003", "RUG0015", "RUG0016"];
+const RULES: [&str; 7] = [
+    "RUG0013", "RUG1001", "RUG1003", "RUG0015", "RUG0016", "RUG0017", "RUG0018",
+];
 const HELP: &str = concat!(
     "Usage: rug-scan [REPORT OPTIONS] [--config FILE] [--cache FILE] ",
     "[--unity-rsp-dir DIR] [PATH ...]\n",
@@ -584,11 +586,11 @@ fn analyze(
     } else {
         None
     };
-    if parse_error
+    let only_global_qualifiers = parse_error
         && recovered.is_none()
         && !may_have_test_or_if(source)
-        && !style::has_list_between_directives(source)
-    {
+        && !style::has_list_between_directives(source);
+    if only_global_qualifiers && !may_have_global_qualifier(source) {
         return Vec::new();
     }
     let (root, suffix, kinds) = match &recovered {
@@ -604,14 +606,18 @@ fn analyze(
     } else {
         Cow::Owned([source, suffix].concat())
     };
-    traversal::scan(
+    let mut findings = traversal::scan(
         root,
         &completed_source,
         source.len(),
         kinds,
         config,
         show_suppressed,
-    )
+    );
+    if only_global_qualifiers {
+        findings.retain(|finding| finding.rule == "RUG0017");
+    }
+    findings
 }
 
 fn cli_findings(source: &[u8], pending: Vec<PendingFinding>) -> Vec<Finding> {
@@ -729,7 +735,15 @@ fn line_starts(src: &[u8]) -> Vec<usize> {
 }
 
 fn may_have_findings(src: &[u8]) -> bool {
+    may_have_test_if_or_list(src) || may_have_global_qualifier(src)
+}
+
+fn may_have_test_if_or_list(src: &[u8]) -> bool {
     may_have_test_or_if(src) || (src.contains(&b'(') && style::has_list_break(src))
+}
+
+fn may_have_global_qualifier(src: &[u8]) -> bool {
+    src.windows(2).any(|word| word == b"::") && src.windows(6).any(|word| word == b"global")
 }
 
 fn word_char(byte: u8) -> bool {
