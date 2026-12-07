@@ -4,33 +4,47 @@
 
 ## Install
 
-Each release has one archive and one checksum file per platform.
+Download the v1.1.0 archive and its matching checksum for your platform. [GitHub release](https://github.com/rankupgames/csharp-lint/releases/tag/v1.1.0)
 
 | Platform | Archive |
 |---|---|
-| Linux x64 (glibc) | `rug-scan-<version>-linux-x64.tar.gz` |
-| Windows x64 | `rug-scan-<version>-win-x64.tar.gz` |
-
-Get the archive and checksum from [GitHub Releases](https://github.com/rankupgames/csharp-lint/releases). Set the version to match the downloaded archive.
+| Linux x64 (glibc) | `rug-scan-1.1.0-linux-x64.tar.gz` |
+| Windows x64 | `rug-scan-1.1.0-win-x64.tar.gz` |
 
 ```sh
 set -eu
-VERSION=1.0.0
-sha256sum -c "rug-scan-$VERSION-linux-x64.tar.gz.sha256"
-tar -xzf "rug-scan-$VERSION-linux-x64.tar.gz"
-export PATH="$PWD/rug-scan-$VERSION-linux-x64:$PATH"
+
+version=1.1.0
+install_dir="rug-scan-$version-linux-x64"
+archive="$install_dir.tar.gz"
+
+sha256sum -c "$archive.sha256"
+tar -xzf "$archive"
+
+export PATH="$PWD/$install_dir:$PATH"
 rug-scan --version
 ```
 
 ```powershell
-$version = '1.0.0'
-$archive = "rug-scan-$version-win-x64.tar.gz"
-$expected = (Get-Content "$archive.sha256" -Raw).Trim() -split '\s+' | Select-Object -First 1
-if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $expected) { throw "Checksum mismatch for $archive" }
+$version = '1.1.0'
+$installDirectory = "rug-scan-$version-win-x64"
+$archive = "$installDirectory.tar.gz"
+
+$checksumText = Get-Content "$archive.sha256" -Raw
+$expectedHash = ($checksumText.Trim() -split '\s+')[0]
+$actualHash = (Get-FileHash $archive -Algorithm SHA256).Hash
+
+if ($actualHash -ne $expectedHash) {
+    throw "Checksum mismatch for $archive"
+}
+
 tar -xzf $archive
-if ($LASTEXITCODE -ne 0) { throw "Extraction failed for $archive" }
-$installDir = Join-Path (Get-Location) "rug-scan-$version-win-x64"
-$env:Path = "$installDir;$env:Path"
+if ($LASTEXITCODE -ne 0) {
+    throw "Extraction failed for $archive"
+}
+
+$installPath = Join-Path (Get-Location) $installDirectory
+$env:Path = "$installPath;$env:Path"
 rug-scan --version
 ```
 

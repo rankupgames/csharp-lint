@@ -1,6 +1,6 @@
 # Usage
 
-See [Rules](rules.md) for each diagnostic ID. Use a [build from this checkout](development.md#build-and-verify) for structured reports, reviewed baselines, or MSBuild project scans.
+Version 1.1.0 includes structured reports, reviewed baselines, and MSBuild project scans. See [Rules](rules.md) for each diagnostic ID.
 
 ## Adopt in a repository
 

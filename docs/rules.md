@@ -7,7 +7,7 @@ The project emits 19 diagnostic IDs from two tools.
 | Native scanner `rug-scan` | Path scans and `--lsp`. No .NET needed. | RUG0013, RUG0015, RUG0016, RUG1001, RUG1003 |
 | Roslyn package `RugScan.Analyzers` | The compiler, the IDE, and `rug-scan --project` or `--solution` | RUG0001–RUG0012, RUG0014, RUG1009 |
 
-Each example marks flagged code with `-` and a preferred alternative with `+`.
+Each diff shows how to change flagged code. A `-` marks a removal. A `+` marks an addition.
 
 ## Native scanner rules
 
@@ -26,10 +26,32 @@ Native rules run at warning severity. Use a [source suppression](usage.md#suppre
 An `if` nests more than two levels deep.
 
 ```diff
-- if (a) if (b) if (c) Run();
-+ if (!a) return;
-+ if (!b) return;
-+ if (c) Run();
+- if (hasWork)
+- {
+-     if (isReady)
+-     {
+-         if (canRun)
+-         {
+-             Run();
+-         }
+-     }
+- }
++ if (!hasWork)
++ {
++     return;
++ }
++
++ if (!isReady)
++ {
++     return;
++ }
++
++ if (!canRun)
++ {
++     return;
++ }
++
++ Run();
 ```
 
 An `if` with an `else` leaves the depth of its children unchanged. Lambdas, anonymous methods, and local functions start at depth zero.
@@ -41,8 +63,15 @@ A block-bodied `if` at the end of a function can become a guard clause.
 ```diff
   public Sample(bool enabled)
   {
--     if (enabled) { Use(1, 2); }
-+     if (!enabled) { return; }
+-     if (enabled)
+-     {
+-         Use(1, 2);
+-     }
++     if (!enabled)
++     {
++         return;
++     }
++
 +     Use(1, 2);
   }
 ```
@@ -69,8 +98,11 @@ A test has no recognized assertion.
 
 ```diff
   [Fact]
-- public void CompletesWork() { Run(); }
-+ public void CompletesWork() { Run(); Assert.True(Done); }
+  public void CompletesWork()
+  {
+      Run();
++     Assert.True(Done);
+  }
 ```
 
 Test attributes: `Fact`, `Theory`, `Test`, `TestCase`, `TestCaseSource`, `TestMethod`, `DataTestMethod`, and `UnityTest`.
@@ -147,10 +179,14 @@ A reference cast goes through `object` and back to the same type. On by default.
 A direct cast through `object` forces one reference class into an unrelated class.
 
 ```diff
-  sealed class Source { }
-  sealed class Target { }
-- static Target Unrelated(Source value) => (Target)(object)value;
-+ static Target Unrelated(Source value) => Convert(value);
+  sealed record Source(string Name);
+  sealed record Target(string Name);
+
+  static Target Convert(Source value)
+  {
+-     return (Target)(object)value;
++     return new Target(value.Name);
+  }
 ```
 
 The rule excludes related reference types, interface casts, and user-defined conversions between the types.
@@ -160,8 +196,11 @@ The rule excludes related reference types, interface casts, and user-defined con
 A public or internal signature uses `dynamic`, including delegates, operators, and conversions.
 
 ```diff
-- public void TakesDynamic(dynamic parameter) { }
-+ public void TakesPerson(Person parameter) { }
+- public string DisplayName(dynamic person)
++ public string DisplayName(Person person)
+  {
+      return person.Name;
+  }
 ```
 
 ### RUG0004
@@ -169,11 +208,15 @@ A public or internal signature uses `dynamic`, including delegates, operators, a
 A method declares `object` but returns values of one known type.
 
 ```diff
-- public object OneType(bool first)
-+ public Person OneType(bool first)
+- public object CreatePerson(bool useGuest)
++ public Person CreatePerson(bool useGuest)
   {
-      if (first) return new Person();
-      return new Person();
+      if (useGuest)
+      {
+          return new Person("Guest");
+      }
+
+      return new Person("Owner");
   }
 ```
 
@@ -197,8 +240,11 @@ The rule allows System.Text.Json `[JsonExtensionData]` and Blazor `[Parameter(Ca
 A null-forgiving operator hides a value that flow analysis finds possibly null.
 
 ```diff
-- static int Unchecked(string? value) => value!.Length;
-+ static int Checked(string? value) => value is null ? 0 : value.Length;
+  static int NameLength(string? value)
+  {
+-     return value!.Length;
++     return value?.Length ?? 0;
+  }
 ```
 
 - The rule accepts `type.GetElementType()!` after a `type.IsArray` guard when the checked variable stays the same.
@@ -209,7 +255,9 @@ A null-forgiving operator hides a value that flow analysis finds possibly null.
 Reflection reads or invokes a member of an owned type that typed code can reach.
 
 ```diff
-- typeof(ReflectionSubject).GetMethod(nameof(ReflectionSubject.Format))!.Invoke(subject, null)
+- typeof(ReflectionSubject)
+-     .GetMethod(nameof(ReflectionSubject.Format))!
+-     .Invoke(subject, null)
 + subject.Format()
 ```
 
@@ -218,7 +266,9 @@ Reflection reads or invokes a member of an owned type that typed code can reach.
 - Code fix: rewrites an automatic property read on `this` and a parameterless call on `this` that returns a constant. The fix applies only when compiler warnings and errors stay the same.
 
 ```diff
-- typeof(Probe).GetProperty(nameof(Label))!.GetValue(this)
+- typeof(Probe)
+-     .GetProperty(nameof(Label))!
+-     .GetValue(this)
 + (object?)this.Label
 ```
 
@@ -229,8 +279,15 @@ At a real reflection boundary, record why typed access is unavailable in the sup
 A bare or `Exception` catch returns `true` as its only action.
 
 ```diff
-- try { Work(); return true; }
-- catch (Exception) { return true; }
+- try
+- {
+-     Work();
+-     return true;
+- }
+- catch (Exception)
+- {
+-     return true;
+- }
 + Work();
 + return true;
 ```
@@ -268,9 +325,16 @@ The rule recognizes framework tasks, including `ValueTask` from `System.Threadin
 A broad catch hides a failed call behind `null`, `default`, or an empty array. The try block returns the call result directly or through a local it returns immediately.
 
 ```diff
-  try { return int.Parse(input); }
-- catch (Exception) { return default; }
-+ catch (FormatException error) { throw new InvalidDataException("Expected an integer.", error); }
+  try
+  {
+      return int.Parse(input);
+  }
+- catch (Exception)
++ catch (FormatException error)
+  {
+-     return default;
++     throw new InvalidDataException("Expected an integer.", error);
+  }
 ```
 
 - Also flagged: `catch { return null; }`, `return Array.Empty<string>();`, `return [];`, and `return new string[0];`.
@@ -281,8 +345,10 @@ A broad catch hides a failed call behind `null`, `default`, or an empty array. T
 A public method has a run of weak parameters that could form a named request type. Severity is suggestion.
 
 ```diff
-- public static void Configure(string name, string email, string role, bool enabled) { }
-+ public static void Configure(UserSettings settings) { }
+- public static void Configure(string name, string email, string role, bool enabled)
++ public static void Configure(UserSettings settings)
+  {
+  }
 ```
 
 - Weak types: `string`, `object`, `bool`, `char`, integer and floating-point types, `decimal`, their nullable forms, `dynamic`, and weak maps.
@@ -296,8 +362,13 @@ A suppression of a package rule has no reason.
 
 ```diff
 - [SuppressMessage("Testing", "RUG1009")]
-+ [SuppressMessage("Testing", "RUG1009", Justification = "The fixture compares two reads by design.")]
-  static void Compare() { }
++ [SuppressMessage(
++     "Testing",
++     "RUG1009",
++     Justification = "The fixture compares two reads by design.")]
+  static void Compare()
+  {
+  }
 ```
 
 ```diff
@@ -317,9 +388,14 @@ An `if` condition joins three or more operands with `&&` or `||`.
 ```diff
 - if (ready && (paid || open))
 + if (ShouldProceed(ready, paid, open))
+  {
       Act();
+  }
 +
-+ static bool ShouldProceed(bool ready, bool paid, bool open) => ready && (paid || open);
++ static bool ShouldProceed(bool ready, bool paid, bool open)
++ {
++     return ready && (paid || open);
++ }
 ```
 
 - The rule counts a negated subexpression such as `!(paid || open)` as one operand.
