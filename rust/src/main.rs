@@ -209,13 +209,12 @@ fn run(inputs: &[PathBuf], cache_path: Option<&Path>, unity_dir: Option<&Path>, 
     };
     let syntax = Syntax::new();
     let skipped = AtomicUsize::new(0);
-    let cached = AtomicUsize::new(0);
     let config_json = serde_json::to_string(config)?;
     let mut config_hash = DefaultHasher::new();
     config_json.hash(&mut config_hash);
     let config_id = config_hash.finish();
     let build_id = format!("{BUILD_ID}:native:{config_id:016x}");
-    let mut cache = cache_path.map(|path| cache::Cache::load(path, &build_id)).transpose()?;
+    let cache = cache_path.map(|path| cache::Cache::load(path, &build_id)).transpose()?;
     let scans: io::Result<Vec<_>> = files
         .par_iter()
         .map_init(
@@ -230,7 +229,6 @@ fn run(inputs: &[PathBuf], cache_path: Option<&Path>, unity_dir: Option<&Path>, 
                 };
                 if let (Some(cache), Some(before)) = (&cache, &before) {
                     if let Some(findings) = cache.lookup(path, before, defines.map(|set| set.fingerprint))? {
-                        cached.fetch_add(1, Ordering::Relaxed);
                         return Ok(FileScan { findings: findings.to_vec(), metadata: Some(before.clone()), cached: true });
                     }
                 }
@@ -243,9 +241,12 @@ fn run(inputs: &[PathBuf], cache_path: Option<&Path>, unity_dir: Option<&Path>, 
         )
         .collect();
     let scans = scans?;
-    if let (Some(cache), Some(path)) = (cache.as_mut(), cache_path) {
-        for (file, scan) in files.iter().zip(&scans).filter(|(_, scan)| !scan.cached) {
-            if let Some(metadata) = &scan.metadata {
+    let mut cached = 0;
+    if let (Some(mut cache), Some(path)) = (cache, cache_path) {
+        for (file, scan) in files.iter().zip(&scans) {
+            if scan.cached {
+                cached += 1;
+            } else if let Some(metadata) = &scan.metadata {
                 cache.insert(file, metadata, defines_for(file).map(|set| set.fingerprint), scan.findings.clone())?;
             }
         }
@@ -264,7 +265,7 @@ fn run(inputs: &[PathBuf], cache_path: Option<&Path>, unity_dir: Option<&Path>, 
         scans.iter().map(|scan| scan.findings.len()).sum::<usize>()
     };
     output.flush()?;
-    eprintln!("{} files, {count} findings, {} skipped, {} cached, {} ms", files.len(), skipped.load(Ordering::Relaxed), cached.load(Ordering::Relaxed), start.elapsed().as_millis());
+    eprintln!("{} files, {count} findings, {} skipped, {cached} cached, {} ms", files.len(), skipped.load(Ordering::Relaxed), start.elapsed().as_millis());
     Ok(count)
 }
 

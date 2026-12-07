@@ -137,7 +137,8 @@ impl Cache {
         Ok(())
     }
 
-    pub fn save(&mut self, path: &Path, build_id: &str) -> io::Result<()> {
+    // The scan is finished. Retain fresh entries and publish the cache once.
+    pub fn save(mut self, path: &Path, build_id: &str) -> io::Result<()> {
         if !self.dirty { return Ok(()); }
         let write_time = now()?;
         // Never make an old racy entry trustworthy merely by rewriting the cache.
@@ -183,9 +184,6 @@ impl Cache {
             }
             return Err(error);
         }
-        self.write_time = write_time;
-        self.dirty = false;
-        for entry in self.entries.values_mut() { entry.fresh = false; }
         Ok(())
     }
 }
