@@ -61,4 +61,4 @@ To regenerate the extended grammar:
 
 ## History
 
-The first product proposal is in [design-proposal.md](design-proposal.md). It is historical and does not describe the released scanner.
+The [original design proposal](https://github.com/rankupgames/csharp-lint/blob/v1.1.0/docs/design-proposal.md) lives in the v1.1.0 source tree.
