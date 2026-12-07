@@ -531,7 +531,7 @@ Requirements:
 - `rug-scan --show-suppressed` reports source and baseline suppressions with their available reasons.
 - Generated code is excluded by default and can be included for audits.
 
-The scanner's [reviewed baseline](../README.md#reviewed-baselines) records the fingerprint version separately from the file schema. Review only unique occurrences with source evidence. The project scan includes the build context in the fingerprint.
+The scanner's [reviewed baseline](usage.md#reviewed-baselines) records the fingerprint version separately from the file schema. Review only unique occurrences with source evidence. The project scan includes the build context in the fingerprint.
 
 RUG1009 fingerprint v2 adds the origin's resolved declaration ID, assembly identity, and bound symbol to the existing test symbol, path, and normalized evidence. This keeps approvals stable across line moves and requires review when the binding changes. Unresolved origins remain new. Rebuild with the updated analyzer and review each finding to migrate a v1 ledger. Keep the original ledger for audit.
 

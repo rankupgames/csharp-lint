@@ -10,40 +10,9 @@ Restore the preview package from a configured NuGet source. Set `PrivateAssets="
 </ItemGroup>
 ```
 
-RUG0001 reports a reference cast through object and back to the same reference type. It covers a direct expression and an immediately preceding local declaration followed by a return or a single initializer.
-
 RUG0001 is enabled when the package is installed. Enable additional rules with the Roslyn settings for your source files. For example, set `dotnet_diagnostic.RUG0005.severity = warning` in an `.editorconfig` section for domain sources.
 
-| Rule | Reports |
-| --- | --- |
-| RUG0002 | A direct cast through object between unrelated reference classes |
-| RUG0003 | Dynamic in public or internal signatures, including delegates |
-| RUG0004 | A method that declares object and returns values of one known type |
-| RUG0005 | Generic string-to-object maps in public or internal member and delegate contracts |
-| RUG0006 | A null-forgiving operator where Roslyn flow analysis finds a possibly null value |
-| RUG0007 | A direct reflection read or parameterless invocation on an owned type, including a newly created typed delegate to an owned method |
-| RUG0008 | A bare or Exception catch that returns true as its only action |
-| RUG0009 | A bare statement that discards a Task or ValueTask, including null-conditional calls |
-| RUG0010 | A broad catch that returns null, default, or an empty array when a call fails and the try block returns its result directly or through an immediately returned local |
-| RUG0011 | A public method with a run of primitive or weak parameters that could use a named request type |
-| RUG0012 | A suppression attribute or an active pragma for a package rule with missing or blank reason evidence |
-| RUG0014 | Three or more operands joined by `&&` or `||` in an `if` condition |
-| RUG1009 | An xUnit equality assertion that uses one captured scalar result as both operands |
-
-RUG0006 recognizes a `Type.IsArray` guard before `GetElementType()!` when the checked variable cannot change before the lookup, including within a returned expression. Review suppressions where a caller contract or a relationship between locals guarantees a non-null value that Roslyn's flow analysis cannot infer.
-
-RUG0003 and RUG0005 include managed operator and conversion signatures. The owned API rules exclude generated code, extern declarations, unmanaged delegates, COM imports, overrides, and interface implementations. RUG0005 accepts named non-generic map types as explicit contracts and recognizes System.Text.Json `[JsonExtensionData]` and Blazor `[Parameter(CaptureUnmatchedValues = true)]`. Use per-file `.editorconfig` sections for other intentional runtime contracts, such as argument maps from method proxies and adapters for open extension properties.
-
-RUG0011 is an opt-in suggestion. It reports four or more consecutive by-value primitive, `object`, `dynamic`, or weak-map inputs by default. Set `dotnet_code_quality.RUG0011.max_weak_parameters` to a positive integer in the relevant `.editorconfig` section to change that limit. Missing or invalid settings use the default limit of three. Typed inputs, `ref` and `out` parameters, and `params` arrays separate runs. The rule excludes constructors, unmanaged entry points, and xUnit tests. General-purpose validation helpers can use a file override when the value, parameter name, and bounds are deliberate parts of the signature.
-
-RUG0009 covers discarded null-conditional calls and synchronous call patterns that CS4014 leaves unreported. It recognizes framework task types, including ValueTask from `System.Threading.Tasks.Extensions` on .NET Standard. Returning, awaiting, passing, or explicitly discarding a task shows how the caller handles it. Its code fix awaits a null-conditional call at the start of an existing async body when the called method proves that it returns a successfully completed Task or ValueTask from the core library.
-
-On C# 8 or later, the RUG0014 code fix can extract a compound condition to a static local predicate. It keeps short-circuit evaluation inside the predicate and verifies that compiler warnings and errors stay the same.
-
-The code fixes preserve source text captured by `CallerArgumentExpression`.
-
-At a reflection or runtime boundary, record why typed access is unavailable in the suppression justification. A narrow exception catch, a rethrow, or translation into a distinguishable failure result can preserve an expected failure. The catch rules report the preview cases in the table when the catch immediately returns without preserving or reporting the failure.
-The catch rules treat a filter that the compiler folds to `true` as a broad catch.
+See [Rules](../docs/rules.md#roslyn-package-rules) for each package rule, its code fix, and its limits.
 
 For an explicit `#pragma warning disable` of a package rule, give a nonblank reason on the directive or immediately before it. For `SuppressMessage` or `UnconditionalSuppressMessage`, use a nonblank `Justification` and scope the attribute to the affected member. Enable RUG0012 to detect missing reasons. Match a pragma with `#pragma warning restore` after the affected code. The compiler owns pragma and attribute suppression. Its SARIF evidence is available in `rug-scan --show-suppressed`, with justification text when Roslyn supplies it.
 
@@ -51,7 +20,7 @@ Run the local package and MSBuild consumer test from the repository root.
 
     python3 -B bench/analyzers.py
 
-The test builds the package from the lock files, installs it from a temporary local feed, and checks the diagnostic locations. It also loads the packaged code fixes in a Roslyn workspace and compiles and runs the examples. The code fixes cover redundant casts in a value return or typed initializer, automatic property reads on `this`, and direct calls on `this` to a parameterless method that returns a constant. The reflection fixes require the rewritten member to preserve compiler warnings and errors. Verify live diagnostics and quick fixes in VS Code with the Microsoft C# extension.
+The test builds the package from the lock files, installs it from a temporary local feed, and checks diagnostic locations. It compiles and runs the packaged code-fix examples in a Roslyn workspace. Verify live diagnostics and quick fixes in VS Code with the Microsoft C# extension.
 
 For a Windows design-time check, run Visual Studio's `CompileDesignTime` MSBuild target. Set `DesignTimeBuild`, `BuildingInsideVisualStudio`, `SkipCompilerExecution`, and `ProvideCommandLineArgs` to `true`. Capture `@(_CompilerCommandLineArgs)` with `WriteLinesToFile` and replay the arguments with Visual Studio's compiler. MSBuild's JSON export can treat compiler switches as file paths.
 
@@ -80,7 +49,7 @@ Add one profile to each project that uses it. A per-file `.editorconfig` can ove
 
 Set an assembly boundary in its project configuration. For an adapter or a namespace in a dedicated directory, use a path-specific `.editorconfig` section. For one member in a mixed file, use a reasoned source suppression. Package rules skip generated code by default. To audit a generated file on disk, explicitly set `generated_code = false` for its path. Generator-produced declarations remain available to semantic analysis.
 
-Use [reviewed baselines](../README.md#reviewed-baselines) to gate only new scanner warnings and errors. The RUG1009 pilot ledger below adds a requirement to prove the rule ran across its xUnit project before comparing reviews.
+Use [reviewed baselines](../docs/usage.md#reviewed-baselines) to gate only new scanner warnings and errors. The RUG1009 pilot ledger below adds a requirement to prove the rule ran across its xUnit project before comparing reviews.
 
 ### Test-gardening pilot
 
