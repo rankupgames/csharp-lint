@@ -130,16 +130,17 @@ def editor_rows(text, rows):
 
 def verify(scanner, root, unity, reference=None):
     fixtures = sorted((root / "fixtures/cases").glob("*.cs"))
+    expected = {path: cli(scanner, root, path) for path in fixtures}
     with Client(scanner, root) as client:
         for path, replacement in zip(fixtures, fixtures[1:] + fixtures[:1]):
             text = path.read_bytes().decode("utf-8-sig")
-            assert client.open(path, text) == editor_rows(text, cli(scanner, root, path)), path
+            assert client.open(path, text) == editor_rows(text, expected[path]), path
             lines = re.split(r"\r\n|\r|\n", text)
             end = {"line": len(lines) - 1, "character": len(lines[-1].encode("utf-16-le")) // 2}
             updated = replacement.read_bytes().decode("utf-8-sig")
             client.change(path, 2, {"range": {"start": {"line": 0, "character": 0}, "end": end},
                                     "text": updated})
-            assert client.diagnostics(path, 2) == editor_rows(updated, cli(scanner, root, replacement)), (path, replacement)
+            assert client.diagnostics(path, 2) == editor_rows(updated, expected[replacement]), (path, replacement)
             client.close(path)
 
         # The disk path is absent, so diagnostics must use the unsaved buffer and its configuration.

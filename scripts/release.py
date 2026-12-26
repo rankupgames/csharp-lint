@@ -82,9 +82,13 @@ def verify_install(scanner, reference, workspace):
           "Default scan did not reuse all cache entries")
     settings = consumer / ".rugscan.json"
     shutil.copyfile(ROOT / "fixtures/assertions.json", settings)
-    for binary, args in ((reference, ("fixtures/cases",)), (scanner, ("--cache", cache)), (scanner, ("--cache", cache)), (scanner, ())):
-        check(scan(binary, *args, cwd=consumer).stdout == configured,
-              f"{binary.name} {args}: configured fixture output differs")
+    check(scan(reference, "fixtures/cases", cwd=consumer).stdout == configured,
+          "Roslyn configured fixture output differs")
+    for args, hits in ((("--cache", cache), 0), (("--cache", cache), file_count), ((), 0)):
+        result = scan(scanner, *args, cwd=consumer)
+        check(result.stdout == configured, f"{scanner.name} {args}: configured fixture output differs")
+        check(f", {hits} cached,".encode() in result.stderr,
+              f"{scanner.name} {args}: expected {hits} cache hits after the config change")
 
     edited = consumer / "IncompleteMember.cs"
     original = (consumer / "fixtures/cases/Bom.cs").read_text(encoding="utf-8")
@@ -97,7 +101,7 @@ def verify_install(scanner, reference, workspace):
     policy = (consumer / "fixtures/cases/TestPolicy.cs").read_text(encoding="utf-8")
     member_boundary = "\n\n    [Fact]\n    public void NearbyTest"
     check(policy.count("}" + member_boundary) == 1, "TestPolicy.cs changed recovery test anchor")
-    for label, source in (
+    recovery_cases = (
         ("missing conditional parenthesis", "#if false\n#elif (true\nclass C { [Fact] void Waits() => Thread.Sleep(1); }\n#endif\n"),
         ("invalid assignment prefix", "class C { void M(bool b) { if (b) { value = @@ (1 + 2); Run(); } } }"),
         ("missing template type name", "namespace $safeprojectname$ { class $saferootidentifiername$Example "
@@ -146,11 +150,19 @@ def verify_install(scanner, reference, workspace):
         ("template and real tests", "using X = $saferootprojectname$.SomeType;\nnamespace N {\n"
          "class $saferootidentifiername$Example { [Fact] void Hidden() { Thread.Sleep(1); } }\n"
          "class Real { [Fact] void Visible() { Thread.Sleep(2); } }\n}"),
-    ):
-        edited.write_text(source, encoding="utf-8")
-        result = scan(scanner, edited, cwd=consumer)
-        check(result.stdout == scan(reference, edited, cwd=consumer).stdout,
-              f"{label}: native recovery differed from Roslyn")
+    )
+    # Both CLIs sort by relative path. Keep the fixture name in any parity failure.
+    with tempfile.TemporaryDirectory(dir=consumer) as recovery:
+        for label, source in recovery_cases:
+            (Path(recovery) / f"{label}.cs").write_text(source, encoding="utf-8")
+        native = scan(scanner, recovery, cwd=consumer)
+        roslyn = scan(reference, recovery, cwd=consumer)
+        for result in (native, roslyn):
+            check(result.stderr.startswith(f"{len(recovery_cases)} files,".encode()),
+                  f"Expected all recovery fixtures to be scanned: {result.stderr!r}")
+        check(native.stdout == roslyn.stdout,
+              f"Native recovery differed from Roslyn: {native.stdout!r} != {roslyn.stdout!r}")
+
     for source in ('class C { string M() => $"{((Action)(() => { #if (a) { Run(); } }))}"; }',
                    "class C { void M() { if (a) if (b) if</tag>\n} }"):
         edited.write_text(source, encoding="utf-8")
