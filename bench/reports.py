@@ -9,12 +9,14 @@ import sys
 import tempfile
 from urllib.parse import unquote
 
-def run(scanner, root, *args, threads=1, status=0):
+def run(scanner, root, *args, threads=1, status=0, cached=None):
     result = subprocess.run([scanner, *args], cwd=root, capture_output=True,
                             env=dict(os.environ, RAYON_NUM_THREADS=str(threads)))
     assert result.returncode == status, result.stderr.decode(errors="replace")
     if status == 2:
         assert not result.stdout
+    if cached is not None:
+        assert f", {cached} cached,".encode() in result.stderr, result.stderr
     return result.stdout
 
 
@@ -114,10 +116,13 @@ def main(scanner):
             assert location["contextRegion"]["snippet"]["text"] == finding["evidence"]
             assert result["partialFingerprints"]["primaryLocationLineHash"] == finding["fingerprint"]
 
+        file_count = sum(1 for _ in (root / "src").glob("*.cs"))
         for format, original in (("json", json_report), ("sarif", sarif_report)):
             assert run(scanner, root, "--format", format, "src", threads=4) == original
-            assert run(scanner, root, "--format", format, "--cache", "reports.cache", "src") == original
-            assert run(scanner, root, "--format", format, "--cache", "reports.cache", "src", threads=4) == original
+            args = ("--format", format, "--cache", "reports.cache", "src")
+            # SARIF should reuse the entries written by the JSON scan.
+            assert run(scanner, root, *args, cached=0 if format == "json" else file_count) == original
+            assert run(scanner, root, *args, threads=4, cached=file_count) == original
             assert run(scanner, root, "--format", format, "--deny-warnings", "src", status=1) == original
             run(scanner, root, "--format", format, "missing.cs", status=2)
         run(scanner, root, "--format", status=2)
